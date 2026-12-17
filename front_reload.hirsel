@@ -122,13 +122,8 @@ fn verify(bundle: Bundle) -> Result[(), ReloadError] {
     if list.len(bundle.snapshot) > front_plan.CONFIG_BYTES_MAX || !valid_digest(bundle.digest) {
         return Error(BadRecord)
     }
-    let mut digest: Bytes = list.with_capacity(32)
-    let _ = std.hex.decode(mut digest, string.as_bytes(bundle.digest))
-    let actual = std.sha256.hash(bundle.snapshot)
-    for i in 0u64 .. 32 {
-        if actual[i] != digest[i] {
-            return Error(DigestMismatch)
-        }
+    if front_plan.sha256_hex(bundle.snapshot) != bundle.digest {
+        return Error(DigestMismatch)
     }
     Ok(())
 }

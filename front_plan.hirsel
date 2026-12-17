@@ -85,15 +85,9 @@ pub fn compile(input: Bytes) -> Result[Plan, std.data.Report] {
     Ok(build(cfg, sha256_hex(input)))
 }
 
-fn sha256_hex(input: Bytes) -> String {
-    let mut digest = string.new()
+pub fn sha256_hex(input: Bytes) -> String {
     let sum = std.sha256.hash(input)
-    let mut raw: Bytes = list.with_capacity(32)
-    for b in sum {
-        list.push(mut raw, b)
-    }
-    string.push(mut digest, "\(raw:x)")
-    take digest
+    "\(sum:x)"
 }
 
 type Shape: codec {

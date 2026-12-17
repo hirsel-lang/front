@@ -271,3 +271,12 @@ fn registry_compiler_rejects_bad_policy(files: Dir) -> Result[(), String] waits 
     }
     Ok(())
 }
+
+@test
+fn digest_keeps_leading_zero_bytes() -> Result[(), String] {
+    assert(
+        front_plan.sha256_hex(b"front-738")
+            == "0004e5d82c3e86c2b0019f6ef5511a85a5b774dab3ed566a60725c01b997e586",
+    )
+    Ok(())
+}
