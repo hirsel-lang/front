@@ -56,6 +56,7 @@ pub type Route: shareable + send {
     strip_cookie: bool,
     cache: front_v1.Cache,
     gzip: Option[(String, front_v1.Gzip)],
+    secrecy: std.http1.Secrecy,
     refinements: List[u64],
     refinement: Option[front_v1.Refinement],
 }
@@ -315,6 +316,7 @@ fn build_route(cfg: front_v1.Config, names: List[String], id: String, r: front_v
             None => clone(d.cache),
         },
         gzip: take gzip,
+        secrecy: option.unwrap_or(r.secrecy, std.http1.Undeclared),
         refinements: list.new(),
         refinement: take refinement,
     )

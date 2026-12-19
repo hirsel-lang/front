@@ -1,0 +1,456 @@
+// HTTP-19 at the Front: one proxied origin head, the request's Accept-Encoding and the
+// route's declaration give one coding and one sent head. Expected heads are derived from
+// the spec rule, not from the code under test.
+type Case {
+    secrecy: std.http1.Secrecy,
+    cache: front_v1.Cache,
+    head: bool,
+    private: bool,
+    accept: Bytes,
+    origin: Bytes,
+    coding: std.http1.DynamicCoding,
+    sent: Bytes,
+}
+
+fn transform() -> Option[(String, front_v1.Gzip)] {
+    let mut prefixes: List[String] = list.new()
+    list.push(mut prefixes, string.from("text/"))
+    Some((
+        string.from("text-gzip"),
+        front_v1.Gzip(min_bytes: 20, max_bytes: 1048576, level: 1, media_prefixes: take prefixes),
+    ))
+}
+
+fn policy() -> front_v1.CachePolicy {
+    front_v1.CachePolicy(
+        private_request_fields: list.new(),
+        private_upstream_fields: list.new(),
+        overrides: list.new(),
+    )
+}
+
+// "Name: value\r\n" lines as fields.
+fn fields(raw: Bytes) -> List[(Bytes, Bytes)] {
+    let mut out: List[(Bytes, Bytes)] = list.new()
+    let mut from = 0u64
+    while from < list.len(raw) {
+        let mut end = from
+        while raw[end] != b'\r' {
+            end += 1
+        }
+        let mut colon = from
+        while raw[colon] != b':' {
+            colon += 1
+        }
+        list.push(
+            mut out,
+            (
+                std.http.copy_bytes(list.slice(raw, from, colon)),
+                std.http.copy_bytes(list.slice(raw, colon + 2, end)),
+            ),
+        )
+        from = end + 2
+    }
+    take out
+}
+
+// The origin as the Front reads it: the facts of the whole head, and the fields that
+// std.http_client.relay_fields keeps (no framing, Trailer or Date).
+fn origin(raw: Bytes, head_request: bool) -> front_proxy.Origin {
+    let mut reader = result.unwrap(std.http_client.reader())
+    assert(std.http_client.feed(mut reader, raw) == list.len(raw))
+    assert(result.unwrap(std.http_client.parse_head(mut reader, head_request, 1048576)))
+    let head = std.http_client.response_head(reader)
+    let mut relayed: List[(Bytes, Bytes)] = list.new()
+    let mut at = 0u64
+    while let Some((name, value)) = std.http_client.field_at(head, at) {
+        if !std.http1.equal_ascii(name, b"content-length")
+            && !std.http1.equal_ascii(name, b"transfer-encoding")
+            && !std.http1.equal_ascii(name, b"trailer")
+            && !std.http1.equal_ascii(name, b"date") {
+            list.push(mut relayed, (std.http.copy_bytes(name), std.http.copy_bytes(value)))
+        }
+        at += 1
+    }
+    front_proxy.Origin(
+        status: std.http_client.status(head),
+        length: std.http_client.advertised_length(head),
+        facts: front_proxy.origin_facts(head),
+        fields: take relayed,
+    )
+}
+
+fn asked(c: Case) -> front_proxy.Exchange {
+    let mut coding = std.http1.dynamic_request()
+    if list.len(c.accept) > 0 {
+        std.http1.dynamic_request_field(mut coding, b"Accept-Encoding", c.accept)
+    }
+    front_proxy.Exchange(
+        head: c.head,
+        cacheable: true,
+        private: c.private,
+        path: std.http.copy_bytes(b"/page"),
+        coding: coding,
+    )
+}
+
+// The same fields in any order, names ignoring ASCII case.
+fn same_fields(sent: List[(Bytes, Bytes)], wanted: List[(Bytes, Bytes)]) -> bool {
+    if list.len(sent) != list.len(wanted) {
+        return false
+    }
+    let mut used: List[bool] = list.new()
+    list.fill(mut used, list.len(sent), false)
+    for (name, value) in wanted {
+        let mut found = false
+        let mut i = 0u64
+        while i < list.len(sent) {
+            let (n, v) = view sent[i]
+            if !used[i] && std.http1.equal_ascii(n, name) && v == value {
+                used[i] = true
+                found = true
+                break
+            }
+            i += 1
+        }
+        if !found {
+            return false
+        }
+    }
+    true
+}
+
+fn add(
+    mut out: List[Case],
+    secrecy: std.http1.Secrecy,
+    take cache: front_v1.Cache,
+    head: bool,
+    accept: Bytes,
+    status: Bytes,
+    origin_fields: Bytes,
+    coding: std.http1.DynamicCoding,
+    sent: Bytes,
+) {
+    let mut raw = std.http.copy_bytes(status)
+    list.append(mut raw, origin_fields)
+    list.append(mut raw, b"\r\n")
+    list.push(
+        mut out,
+        Case(
+            secrecy: secrecy,
+            cache: take cache,
+            head: head,
+            private: false,
+            accept: std.http.copy_bytes(accept),
+            origin: take raw,
+            coding: coding,
+            sent: std.http.copy_bytes(sent),
+        ),
+    )
+}
+
+fn cases() -> List[Case] {
+    let ok = b"HTTP/1.1 200 OK\r\n"
+    let page =
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nETag: \"v1\"\r\nCache-Control: public, max-age=60\r\n"
+    let mut out: List[Case] = list.new()
+    let gzip = std.http1.Encode(std.http1.Gzip)
+    // A declared SecretFree page is encoded: weak ETag, Vary, Content-Encoding.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        page,
+        gzip,
+        b"Content-Type: text/html\r\nETag: W/\"v1\"\r\nCache-Control: public, max-age=60\r\nVary: Accept-Encoding\r\nContent-Encoding: gzip\r\n",
+    )
+    // Default deny: the same page without the declaration passes untouched, and
+    // `public` grants nothing.
+    add(
+        mut out,
+        std.http1.Undeclared,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        page,
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nETag: \"v1\"\r\nCache-Control: public, max-age=60\r\n",
+    )
+    // No acceptable coding sends the identity body, varied, with the strong ETag. A
+    // Front out of read slots sends this same head.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"identity",
+        ok,
+        page,
+        std.http1.VaryOnly,
+        b"Content-Type: text/html\r\nETag: \"v1\"\r\nCache-Control: public, max-age=60\r\nVary: Accept-Encoding\r\n",
+    )
+    // Origin no-transform vetoes, and the deploy's constant cache policy carries it.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Constant(string.from("public, max-age=300")),
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nCache-Control: max-age=60, No-Transform\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nCache-Control: public, max-age=300, no-transform\r\n",
+    )
+    // Origin private and no-store veto, and a constant public policy cannot relax them.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Constant(string.from("public, max-age=300")),
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nCache-Control: private, max-age=60\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nCache-Control: private, max-age=60\r\n",
+    )
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Constant(string.from("public, max-age=300")),
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nCache-Control: no-store\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nCache-Control: no-store\r\n",
+    )
+    // Set-Cookie vetoes encoding and blocks shared caching.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nSet-Cookie: s=1\r\nCache-Control: public\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nSet-Cookie: s=1\r\nCache-Control: no-store\r\nCDN-Cache-Control: no-store\r\n",
+    )
+    // A Vary on credentials or `*` vetoes.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nVary: Cookie\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nVary: Cookie\r\n",
+    )
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nVary: *\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nVary: *\r\n",
+    )
+    // An origin Vary that names Accept-Encoding is not repeated.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nVary: Accept-Encoding\r\n",
+        gzip,
+        b"Content-Type: text/html\r\nVary: Accept-Encoding\r\nContent-Encoding: gzip\r\n",
+    )
+    // HEAD decides as GET and sends the GET head, with no length.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        true,
+        b"gzip",
+        ok,
+        page,
+        gzip,
+        b"Content-Type: text/html\r\nETag: W/\"v1\"\r\nCache-Control: public, max-age=60\r\nVary: Accept-Encoding\r\nContent-Encoding: gzip\r\n",
+    )
+    // Trailer is hop-by-hop, so only the origin head shows it: it still passes.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        true,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nTrailer: Server-Timing\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\n",
+    )
+    // A 304 without Content-Type revalidates the encoded representation: same Vary,
+    // a strong ETag weakened once, its cache policy kept.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        b"HTTP/1.1 304 Not Modified\r\n",
+        b"ETag: \"v1\"\r\nCache-Control: public, max-age=60\r\n",
+        std.http1.Revalidate,
+        b"ETag: W/\"v1\"\r\nCache-Control: public, max-age=60\r\nVary: Accept-Encoding\r\n",
+    )
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        b"HTTP/1.1 304 Not Modified\r\n",
+        b"ETag: W/\"v1\"\r\n",
+        std.http1.Revalidate,
+        b"ETag: W/\"v1\"\r\nVary: Accept-Encoding\r\n",
+    )
+    // Ranges and encoded replies pass untouched.
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        b"HTTP/1.1 206 Partial Content\r\n",
+        b"Content-Type: text/html\r\nContent-Length: 100\r\nContent-Range: bytes 0-99/2048\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nContent-Range: bytes 0-99/2048\r\n",
+    )
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nAccept-Ranges: bytes\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nAccept-Ranges: bytes\r\n",
+    )
+    add(
+        mut out,
+        std.http1.SecretFree,
+        Relay,
+        false,
+        b"gzip",
+        ok,
+        b"Content-Type: text/html\r\nContent-Length: 2048\r\nContent-Encoding: br\r\n",
+        std.http1.Pass,
+        b"Content-Type: text/html\r\nContent-Encoding: br\r\n",
+    )
+    take out
+}
+
+@test
+fn proxied_heads_follow_http_19() -> Result[(), String] {
+    let mut index = 0u64
+    for c in cases() {
+        let origin = origin(c.origin, c.head)
+        let (
+            coding,
+            rewritten,
+        ) = front_proxy.reply(asked(c), origin, c.cache, policy(), transform(), c.secrecy)
+        let sent = front_proxy.coded_fields(coding, origin.facts, rewritten)
+        if coding != c.coding || !same_fields(sent, fields(c.sent)) {
+            return Error("case \(index) sent another coding or head")
+        }
+        index += 1
+    }
+    Ok(())
+}
+
+// A credentialed request neither grants nor vetoes encoding; it only blocks caching.
+@test
+fn request_credentials_only_block_caching() -> Result[(), String] {
+    let raw =
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2048\r\nETag: \"v1\"\r\n\r\n"
+    for secrecy in [std.http1.SecretFree, std.http1.Undeclared] {
+        let origin = origin(raw, false)
+        let mut coding = std.http1.dynamic_request()
+        std.http1.dynamic_request_field(mut coding, b"Accept-Encoding", b"gzip")
+        let ask = front_proxy.Exchange(
+            head: false,
+            cacheable: true,
+            private: true,
+            path: std.http.copy_bytes(b"/page"),
+            coding: coding,
+        )
+        let (
+            chosen,
+            rewritten,
+        ) = front_proxy.reply(ask, origin, Relay, policy(), transform(), secrecy)
+        let sent = front_proxy.coded_fields(chosen, origin.facts, rewritten)
+        let wanted = if secrecy == std.http1.SecretFree {
+            assert(chosen == std.http1.Encode(std.http1.Gzip))
+            b"Content-Type: text/html\r\nETag: W/\"v1\"\r\nCache-Control: no-store\r\nCDN-Cache-Control: no-store\r\nVary: Accept-Encoding\r\nContent-Encoding: gzip\r\n"
+        } else {
+            assert(chosen == std.http1.Pass)
+            b"Content-Type: text/html\r\nETag: \"v1\"\r\nCache-Control: no-store\r\nCDN-Cache-Control: no-store\r\n"
+        }
+        assert(same_fields(sent, fields(wanted)))
+    }
+    Ok(())
+}
+
+fn noise(n: u64, seed: u64) -> Bytes {
+    let mut out: Bytes = list.with_capacity(n)
+    let mut x = seed
+    while list.len(out) < n {
+        x ^= x << 13
+        x ^= x >> 7
+        x ^= x << 17
+        list.push(mut out, int.truncate(x >> 32))
+    }
+    take out
+}
+
+// The Front gzips a body under `gzip_work(n)` bytes, as std.http_client.transform_fixed
+// runs it, into a buffer of `gzip_bound(n)`. Incompressible input is the worst case for
+// both: each stored block of at least 14,560 input bytes costs up to 6 bytes more.
+@test
+fn gzip_work_holds_incompressible_bodies() -> Result[(), String] {
+    for n in [0u64, 1u64, 14560u64, 29121u64, 65536u64, 524288u64] {
+        for value in [1u8, 6u8, 9u8] {
+            let level = option.unwrap(std.flate.checked_level(value))
+            let made = bound bytes front_proxy.gzip_work(n) {
+                let mut plain: Bytes = list.new()
+                list.try_reserve(mut plain, n) ?=> |_| "the input reservation was refused"
+                list.append(mut plain, noise(n, 0x9e3779b97f4a7c15u64 + n))
+                isolate(
+                    fn() -> Bytes {
+                        front_proxy.gzipped(plain, level)
+                    },
+                )
+            }
+            let Ok(Ok(Ok(take encoded))) = take made else {
+                return Error("gzip_work(\(n)) did not hold level \(value)")
+            }
+            if list.len(encoded) > front_proxy.gzip_bound(n) {
+                return Error("\(n) noise bytes at level \(value) gzip to \(list.len(encoded))")
+            }
+            let mut plain: Bytes = list.new()
+            result.unwrap(std.flate.decode(mut plain, Gzip(), encoded, n))
+            assert(plain == noise(n, 0x9e3779b97f4a7c15u64 + n))
+        }
+    }
+    Ok(())
+}

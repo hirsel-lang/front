@@ -33,6 +33,7 @@ pkg_v1.Package(
             ("tests/reload.hirsel", "reload_laws"),
             ("tests/service.hirsel", "service_laws"),
             ("tests/credit.hirsel", "credit_laws"),
+            ("tests/coding.hirsel", "coding_laws"),
         ],
         root_limit: Some(134217728),
         grants: [ReadOnlyDir("fixtures")],

@@ -181,106 +181,204 @@ fn finish(
             error,
         ) => return Ok(Reply(outage(failure, std.http_client.gateway_status(error), true)?)),
     }
-    let mut fields: List[(Bytes, Bytes)] = list.new()
-    relay_cache(mut fields, req, upstream, route.cache, cache, status)
-    let head = std.http.method(req) == b"HEAD"
-    let size = match frame {
+    let asked = request_facts(req, cache)
+    let length = match frame {
         ContentLength(n) => Some(n),
-        _ => if head {
+        _ => if asked.head {
             advertised
         } else {
             None
         },
     }
-    if let Some((_, gzip)) = route.gzip {
-        let chosen = encoding(req, status, size, fields, gzip)
-        if chosen != Unchanged && !varies(fields) {
-            list.push(mut fields, (b"Vary", b"Accept-Encoding"))
+    let origin = origin(upstream, length)
+    let (coding, fields) = reply(asked, origin, route.cache, cache, route.gzip, route.secrecy)
+    if let (Encode(_), Some(n)) = (coding, length) {
+        if asked.head {
+            let mut response = std.http.response_unmeasured(status, no_body)?
+            headers(mut response, coded_fields(coding, origin.facts, fields))?
+            return Ok(Reply(take response))
         }
-        if let (Compress, Some(n)) = (chosen, size) {
-            if head {
-                let mut response = std.http.response_unmeasured(status, no_body)?
-                encoded_fields(mut response, take fields)?
-                return Ok(Reply(take response))
-            }
-            return compress(body, tasks, take upstream, status, n, take fields, gzip, failure)
+        if let Some((_, gzip)) = route.gzip {
+            return compress(body, tasks, take upstream, origin, fields, n, gzip, failure, bounds)
         }
     }
+    relay_reply(take upstream, status, coded_fields(coding, origin.facts, fields), bounds)
+}
+
+fn relay_reply(
+    take upstream: std.http_client.Connection,
+    status: u16,
+    fields: List[(Bytes, Bytes)],
+    bounds: RelayLimits,
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let mut response = std.http.response_relayed(status, take upstream, bounds.idle_ms)?
     std.http.limit_relay(mut response, bounds.until)?
-    for (name, value) in fields {
-        std.http.header(mut response, std.http.copy_bytes(name), std.http.copy_bytes(value))?
-    }
+    headers(mut response, fields)?
     Ok(Reply(take response))
 }
 
-/// One flate stream holds a 32 KiB block, its 36 KiB staging buffer, the u32 hash heads,
-/// u16 chain links and u32 tokens of one block, and 10 KiB of code tables (flate.hirsel
-/// `make_encoder` and `reset`), about 398 KiB, rounded up for allocator slack.
-const GZIP_CODEC_BYTES: u64 = 524288
+fn headers(
+    mut response: std.http.Response,
+    fields: List[(Bytes, Bytes)],
+) -> Result[(), std.http.ResponseError] {
+    for (name, value) in fields {
+        std.http.header(mut response, std.http.copy_bytes(name), std.http.copy_bytes(value))?
+    }
+    Ok(())
+}
 
-/// The largest gzip stream of length input bytes. Each 32 KiB block is written in its
-/// shortest form (api/flate.md), never longer than stored: 5 header bytes and one byte of
-/// bit padding per block, and the 10-byte gzip header and 8-byte trailer.
-fn gzip_bound(length: u64) -> u64 noalloc {
-    length + (length / 32768 + 1) * 6 + 18
+/// A whole-buffer `std.flate.encode` above level 0 admits one normal encoder: its input
+/// window, 32 KiB history, hash chains, token buffer and code tables, 201,384 B
+/// (api/flate.md). This rounds it up for allocator slack.
+const GZIP_CODEC_BYTES: u64 = 262144
+
+/// The largest gzip stream of length input bytes. No block is longer than stored: 5 header
+/// bytes and one byte of bit padding. Every block but the last covers at least 14,560
+/// input bytes (api/flate.md), and the gzip header and trailer add 18 bytes.
+pub fn gzip_bound(length: u64) -> u64 noalloc {
+    length + (length / 14560 + 1) * 6 + 18
 }
 
 pub fn gzip_work(length: u64) -> u64 noalloc {
     length + gzip_bound(length) + GZIP_CODEC_BYTES
 }
 
-type Encoding: key = Unchanged | VaryOnly | Compress
+/// The request facts a proxied reply reads.
+pub type Exchange {
+    head: bool,
+    /// GET or HEAD.
+    cacheable: bool,
+    /// The request carries a credential or a configured private field.
+    private: bool,
+    path: Bytes,
+    coding: std.http1.DynamicRequest,
+}
 
-fn encoding(
-    req: std.http.Request,
+fn request_facts(req: std.http.Request, cache: front_v1.CachePolicy) -> Exchange {
+    let method = std.http.method(req)
+    let mut coding = std.http1.dynamic_request()
+    let mut at = 0u64
+    while let Some((name, value)) = std.http.header_at(req, at) {
+        std.http1.dynamic_request_field(mut coding, name, value)
+        at += 1
+    }
+    Exchange(
+        head: method == b"HEAD",
+        cacheable: method == b"GET" || method == b"HEAD",
+        private: private_request(req, cache),
+        path: std.http.copy_bytes(std.http.path(req)),
+        coding: coding,
+    )
+}
+
+/// The origin's response: its status, body length, the facts of its whole head read
+/// before any rewrite, and the end-to-end fields a reply relays.
+pub type Origin {
     status: u16,
     length: Option[u64],
+    facts: std.http1.DynamicResponse,
     fields: List[(Bytes, Bytes)],
-    gzip: front_v1.Gzip,
-) -> Encoding {
-    let Some(n) = length else {
-        return Unchanged
+}
+
+fn origin(upstream: std.http_client.Connection, length: Option[u64]) -> Origin {
+    let head = std.http_client.head(upstream)
+    let mut fields: List[(Bytes, Bytes)] = list.new()
+    std.http_client.relay_fields(upstream, mut fields)
+    Origin(
+        status: std.http_client.status(head),
+        length: length,
+        facts: origin_facts(head),
+        fields: take fields,
+    )
+}
+
+/// The dynamic-coding facts of every field of an origin head, Trailer included.
+pub fn origin_facts(head: std.http_client.ResponseHead) -> std.http1.DynamicResponse noalloc {
+    let mut facts = std.http1.dynamic_response(std.http_client.status(head))
+    let mut at = 0u64
+    while let Some((name, value)) = std.http_client.field_at(head, at) {
+        std.http1.dynamic_response_field(mut facts, name, value)
+        at += 1
     }
-    if n < gzip.min_bytes || n > gzip.max_bytes || status == 206 {
-        return Unchanged
+    facts
+}
+
+/// The coding decision and the cache-rewritten fields of a proxied reply. The decision
+/// reads the origin's head, so no cache rewrite can grant or veto encoding; the rewrite
+/// keeps an origin `private` or `no-store` and carries an origin `no-transform`.
+pub fn reply(
+    asked: Exchange,
+    origin: Origin,
+    policy: front_v1.Cache,
+    cache: front_v1.CachePolicy,
+    gzip: Option[(String, front_v1.Gzip)],
+    secrecy: std.http1.Secrecy,
+) -> (std.http1.DynamicCoding, List[(Bytes, Bytes)]) {
+    let coding = match gzip {
+        Some(
+            (_, g),
+        ) => std.http1.dynamic_coding(
+            asked.coding,
+            origin.facts,
+            secrecy,
+            eligible(origin, g),
+            std.http1.codings(true, true, false, false),
+        ),
+        None => std.http1.Pass,
     }
+    (coding, cache_fields(asked, origin, policy, cache))
+}
+
+// The transform's media and size policy. A 304 has no body: an absent Content-Type
+// and any length are eligible.
+fn eligible(origin: Origin, gzip: front_v1.Gzip) -> bool {
     let mut typed = false
-    for (name, value) in fields {
-        if std.http1.equal_ascii(name, b"content-encoding")
-            || std.http1.equal_ascii(name, b"content-range")
-            || std.http1.equal_ascii(name, b"trailer")
-            || (
-                std.http1.equal_ascii(name, b"accept-ranges")
-                    && std.http1.equal_ascii(value, b"bytes")
-            )
-            || (
-                std.http1.equal_ascii(name, b"cache-control")
-                    && std.http1.contains(value, b"no-transform")
-            ) {
-            return Unchanged
-        }
+    for (name, value) in origin.fields {
         if std.http1.equal_ascii(name, b"content-type") {
             if typed || !compressible(value, gzip.media_prefixes) {
-                return Unchanged
+                return false
             }
             typed = true
         }
     }
-    if !typed {
-        return Unchanged
+    if origin.status == 304 {
+        return true
     }
-    let mut weights = std.http1.encoding_weights()
-    let mut at = 0u64
-    while let Some(value) = std.http.field_at(req, b"accept-encoding", at) {
-        std.http1.accept_encoding(mut weights, value)
-        at += 1
+    let Some(n) = origin.length else {
+        return false
     }
-    if std.http1.negotiate(weights, std.http1.codings(true, true, false, false)) == Some(Gzip) {
-        Compress
-    } else {
-        VaryOnly
+    typed && n >= gzip.min_bytes && n <= gzip.max_bytes
+}
+
+/// The fields of a reply sent under `coding`: `std.http1.dynamic_field` rewrites, then
+/// Vary and Content-Encoding.
+pub fn coded_fields(
+    coding: std.http1.DynamicCoding,
+    facts: std.http1.DynamicResponse,
+    fields: List[(Bytes, Bytes)],
+) -> List[(Bytes, Bytes)] {
+    let mut out: List[(Bytes, Bytes)] = list.with_capacity(list.len(fields) + 2)
+    for (name, value) in fields {
+        match std.http1.dynamic_field(coding, name, value) {
+            Keep => list.push(mut out, (std.http.copy_bytes(name), std.http.copy_bytes(value))),
+            Drop => {},
+            Weaken => {
+                let mut weak = std.http.copy_bytes(b"W/")
+                list.append(mut weak, value)
+                list.push(mut out, (std.http.copy_bytes(name), take weak))
+            },
+        }
     }
+    if std.http1.dynamic_vary(coding, facts) {
+        list.push(mut out, (b"Vary", b"Accept-Encoding"))
+    }
+    if let Encode(c) = coding {
+        list.push(
+            mut out,
+            (b"Content-Encoding", std.http.copy_bytes(string.as_bytes(std.http1.coding_name(c)))),
+        )
+    }
+    take out
 }
 
 fn compressible(value: Bytes, prefixes: List[String]) -> bool {
@@ -299,25 +397,18 @@ fn compressible(value: Bytes, prefixes: List[String]) -> bool {
     false
 }
 
-fn varies(fields: List[(Bytes, Bytes)]) -> bool {
-    for (name, value) in fields {
-        if std.http1.equal_ascii(name, b"vary")
-            && (std.http1.contains(value, b"accept-encoding") || std.http1.contains(value, b"*")) {
-            return true
-        }
-    }
-    false
-}
-
+// Without a free read slot the reply relays the identity body, varied on
+// Accept-Encoding, with the origin's validators.
 fn compress(
     body: std.http.Responder,
     tasks: Tasks,
     take upstream: std.http_client.Connection,
-    status: u16,
+    origin: Origin,
+    fields: List[(Bytes, Bytes)],
     length: u64,
-    take fields: List[(Bytes, Bytes)],
     gzip: front_v1.Gzip,
     failure: front_v1.Failure,
+    bounds: RelayLimits,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let requested: Option[u8] = int.try_narrow(gzip.level)
     let Some(value) = requested else {
@@ -327,13 +418,17 @@ fn compress(
         return std.http.empty_reply(500, true)
     }
     let Some(take permit) = std.http.read_slot(body, tasks) else {
-        return Ok(Reply(outage(failure, 503, true)?))
+        return relay_reply(
+            take upstream,
+            origin.status,
+            coded_fields(std.http1.VaryOnly, origin.facts, fields),
+            bounds,
+        )
     }
-    let work = gzip_work(length)
     let output = match std.http_client.transform_fixed(
         take upstream,
         length,
-        work,
+        gzip_work(length),
         level,
         gzipped,
     ) {
@@ -344,37 +439,13 @@ fn compress(
         Error(Workspace(_)) => return Ok(Reply(outage(failure, 503, true)?)),
         Error(CodecFailed(_)) => return std.http.empty_reply(500, true),
     }
-    let mut response = std.http.response(status, take output, false)?
-    encoded_fields(mut response, take fields)?
+    let mut response = std.http.response(origin.status, take output, false)?
+    headers(mut response, coded_fields(std.http1.Encode(std.http1.Gzip), origin.facts, fields))?
     std.http.hold_read(mut response, take permit, None)
     Ok(Reply(take response))
 }
 
-fn encoded_fields(
-    mut response: std.http.Response,
-    take fields: List[(Bytes, Bytes)],
-) -> Result[(), std.http.ResponseError] {
-    for (name, value) in fields {
-        let strong = std.http1.equal_ascii(name, b"etag")
-            && list.len(value) >= 2
-            && value[0] == b'"'
-            && value[list.len(value) - 1] == b'"'
-        let mut copied = if strong {
-            std.http.copy_bytes(b"W/")
-        } else {
-            list.new()
-        }
-        list.append(mut copied, value)
-        std.http.header(mut response, std.http.copy_bytes(name), take copied)?
-    }
-    std.http.header(
-        mut response,
-        std.http.copy_bytes(b"Content-Encoding"),
-        std.http.copy_bytes(b"gzip"),
-    )
-}
-
-fn gzipped(plain: Bytes, level: std.flate.Level) -> Bytes {
+pub fn gzipped(plain: Bytes, level: std.flate.Level) -> Bytes {
     let mut out: Bytes = list.with_capacity(gzip_bound(list.len(plain)))
     std.flate.encode(mut out, Gzip(), plain, level)
     take out
@@ -424,18 +495,18 @@ fn private_fields(fields: List[(Bytes, Bytes)], cache: front_v1.CachePolicy) -> 
 }
 
 fn override_value(
-    req: std.http.Request,
+    path: Bytes,
     fields: List[(Bytes, Bytes)],
     cache: front_v1.CachePolicy,
 ) -> Option[View[front_v1.CacheOverride]] in cache {
     let upstream = matching_field(fields, b"cache-control")?
-    let path = string.view_utf8(std.http.path(req))?
+    let text = string.view_utf8(path)?
     for rule in cache.overrides {
         if upstream != string.as_bytes(rule.upstream) {
             continue
         }
         for prefix in rule.prefixes {
-            if string.starts_with(path, prefix) {
+            if string.starts_with(text, prefix) {
                 return Some(rule)
             }
         }
@@ -443,59 +514,64 @@ fn override_value(
     None
 }
 
-fn relay_cache(
-    mut out: List[(Bytes, Bytes)],
-    req: std.http.Request,
-    upstream: std.http_client.Connection,
+// A deploy cache policy may replace the origin's cache fields but never relax an origin
+// `private` or `no-store`, and every replacement carries an origin `no-transform`.
+fn cache_fields(
+    asked: Exchange,
+    origin: Origin,
     policy: front_v1.Cache,
     cache: front_v1.CachePolicy,
-    status: u16,
-) {
-    let mut fields: List[(Bytes, Bytes)] = list.new()
-    std.http_client.relay_fields(upstream, mut fields)
-    let blocked = private_request(req, cache)
-        || private_fields(fields, cache)
-        || (std.http.method(req) != b"GET" && std.http.method(req) != b"HEAD")
+) -> List[(Bytes, Bytes)] {
+    let status = origin.status
+    let blocked = asked.private
+        || private_fields(origin.fields, cache)
+        || !asked.cacheable
         || (status != 200 && status != 206 && status != 304)
-    let override = override_value(req, fields, cache)
-    let preserve = match policy {
-        Relay => !blocked && option.is_none(override),
-        _ => false,
-    }
-    for (name, value) in fields {
-        if preserve || !cache_field(name) {
+    let override = override_value(asked.path, origin.fields, cache)
+    let keep = !blocked
+        && match policy {
+            Relay => origin.facts.private || option.is_none(override),
+            Constant(_) => origin.facts.private,
+            NoStore => false,
+            AssetValidators => fail("proxy cannot apply asset validators"),
+        }
+    let mut out: List[(Bytes, Bytes)] = list.with_capacity(list.len(origin.fields) + 2)
+    for (name, value) in origin.fields {
+        if keep || !cache_field(name) {
             list.push(mut out, (std.http.copy_bytes(name), std.http.copy_bytes(value)))
         }
     }
-    if blocked {
-        push_no_store(mut out)
-    } else {
-        match policy {
-            NoStore => push_no_store(mut out),
-            Constant(
-                value,
-            ) => list.push(
-                mut out,
-                (b"Cache-Control", std.http.copy_bytes(string.as_bytes(value))),
-            ),
-            Relay => if let Some(rule) = override {
-                list.push(
-                    mut out,
-                    (b"Cache-Control", std.http.copy_bytes(string.as_bytes(rule.browser))),
-                )
-                list.push(
-                    mut out,
-                    (b"CDN-Cache-Control", std.http.copy_bytes(string.as_bytes(rule.cdn))),
-                )
-            },
-            AssetValidators => fail("proxy cannot apply asset validators"),
-        }
+    if keep {
+        return take out
     }
+    let carry = origin.facts.no_transform
+    if blocked {
+        push_no_store(mut out, carry)
+        return take out
+    }
+    match policy {
+        NoStore => push_no_store(mut out, carry),
+        Constant(value) => list.push(mut out, (b"Cache-Control", directives(value, carry))),
+        Relay => if let Some(rule) = override {
+            list.push(mut out, (b"Cache-Control", directives(rule.browser, carry)))
+            list.push(mut out, (b"CDN-Cache-Control", directives(rule.cdn, carry)))
+        },
+        AssetValidators => {},
+    }
+    take out
 }
 
-fn push_no_store(mut out: List[(Bytes, Bytes)]) {
-    list.push(mut out, (b"Cache-Control", b"no-store"))
-    list.push(mut out, (b"CDN-Cache-Control", b"no-store"))
+fn directives(value: String, no_transform: bool) -> Bytes {
+    let mut out = std.http.copy_bytes(string.as_bytes(value))
+    if no_transform {
+        list.append(mut out, b", no-transform")
+    }
+    take out
+}
+
+fn push_no_store(mut out: List[(Bytes, Bytes)], no_transform: bool) {
+    list.push(mut out, (b"Cache-Control", directives("no-store", no_transform)))
+    list.push(mut out, (b"CDN-Cache-Control", directives("no-store", no_transform)))
 }
 
 fn cache_field(name: Bytes) -> bool {

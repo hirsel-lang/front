@@ -36,6 +36,19 @@ together. Progress renews idle timers only. The earlier of the route deadline
 and the intake lease ends the relay. If the response has started, Front closes
 the connection without completing the body or sending a second status.
 
+## Compression
+
+A proxy route with a `transform` gzips a reply only when its config declares
+`secrecy: Some(SecretFree)`: the origin's statement, through its trusted
+config, that the route's bodies hold no secret. Without it the route never
+encodes (BREACH default deny), and no request or response field can declare it.
+The decision is `std.http1.dynamic_coding` (spec rule HTTP-19), read from the
+origin's head before the route's cache policy rewrites it. Origin
+`no-transform`, `private`, `no-store`, `Set-Cookie` or a Vary on `Cookie`,
+`Authorization` or `*` still veto it. A cache policy never relaxes an origin
+`private` or `no-store`, and carries an origin `no-transform`. A reply that
+finds no free read slot relays the identity body with `Vary: Accept-Encoding`.
+
 ## Test
 
 From the repository root, use an installed Hirsel toolchain. The lockfile and

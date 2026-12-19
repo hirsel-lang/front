@@ -77,6 +77,9 @@ pub type Route {
     cookie: Option[Cookie],
     cache: Option[Cache],
     transform: Option[String],
+    /// The origin's declaration that this route's bodies hold no secret. Without
+    /// `SecretFree` the transform never encodes a reply.
+    secrecy: Option[std.http1.Secrecy],
     refines: Option[(String, Refinement)],
 }
 

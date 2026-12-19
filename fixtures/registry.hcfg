@@ -250,6 +250,7 @@ front_v1.Config(
                 action: Proxy(upstream: "directory", failure: Unavailable(text: "", finals: [])),
                 cookie: Some(Strip),
                 transform: Some("text-gzip"),
+                secrecy: Some(SecretFree),
             ),
         ),
         (

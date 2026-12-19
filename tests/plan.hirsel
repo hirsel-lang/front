@@ -123,6 +123,8 @@ fn registry_route_policies(files: Dir) -> Result[(), String] waits {
         fail("home lost gzip")
     }
     assert(gzip.min_bytes == 20 && gzip.max_bytes == 524288 && gzip.level == 1)
+    let scripts = view plan.routes[route(plan, 0, b"GET", b"/p/register.js")]
+    assert(home.secrecy == std.http1.Undeclared && scripts.secrecy == std.http1.SecretFree)
     let index = view plan.routes[route(plan, 0, b"GET", b"/index.json")]
     let metadata = view plan.routes[route(plan, 0, b"GET", b"/p/name@1/v/overview.md")]
     assert(index.response_body_max == Some(65536) && index.deadline_ms == 5000)
