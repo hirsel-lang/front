@@ -146,7 +146,11 @@ fn read_bundle(state: Dir, digest: String) -> Result[Bundle, ReloadError] waits 
         return Error(BadDigest)
     }
     let mut snapshot: Bytes = list.new()
-    std.file.read_bounded(state, mut snapshot, "bundle-\(digest).hcfg", front_plan.CONFIG_BYTES_MAX)
+    std.file.read_bounded(
+        state,
+        mut snapshot, "bundle-\(digest).hdata",
+        front_plan.CONFIG_BYTES_MAX,
+    )
         ?=> |error| ReadFailure(error)
     Ok(Bundle(digest: string.from(digest), snapshot: take snapshot))
 }

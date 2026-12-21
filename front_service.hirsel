@@ -124,7 +124,7 @@ fn serve(
     err: Stderr,
 ) -> Result[(), front_reload.ReloadError] waits {
     let mut raw: Bytes = list.new()
-    std.file.read_bounded(files, mut raw, "baseline.hcfg", front_plan.CONFIG_BYTES_MAX)
+    std.file.read_bounded(files, mut raw, "baseline.hdata", front_plan.CONFIG_BYTES_MAX)
         ?=> |error| ReadFailure(error)
     let plan = front_plan.compile(raw) ?=> |_| Binding("invalid launcher baseline")
     let launch = front_serving.make_launch(take plan, files, asset_files, n, c, tasks)?

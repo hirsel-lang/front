@@ -4,7 +4,7 @@ fn registry(files: Dir) -> front_plan.Plan waits {
         .unwrap(std.file.read_bounded(
         files,
         mut snapshot,
-        "registry.hcfg",
+        "registry.hdata",
         front_plan.CONFIG_BYTES_MAX,
     ))
     result.unwrap(front_plan.compile(snapshot))
@@ -204,7 +204,7 @@ fn registry_source(files: Dir) -> String waits {
         .unwrap(std.file.read_string_bounded(
         files,
         mut snapshot,
-        "registry.hcfg",
+        "registry.hdata",
         front_plan.CONFIG_BYTES_MAX,
     ))
     take snapshot

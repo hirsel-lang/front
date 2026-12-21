@@ -3,7 +3,7 @@
 `hirsel.ai/front` is the HTTP Front: one compiled service that owns its public
 origin listener, its private readiness listener and a private reload listener
 for the life of the process. It serves a policy compiled from a `front_v1.Config`
-HCFG bundle, and replaces that policy without restarting or rebinding.
+Hirsel data bundle, and replaces that policy without restarting or rebinding.
 
 ## Commands
 
@@ -13,14 +13,14 @@ HCFG bundle, and replaces that policy without restarting or rebinding.
   a refusal is printed as `Front: <reason>`, the reason a reload would give.
 - `hirsel-front --serve` serves the epoch last committed in the state directory
   and accepts reloads until SIGTERM. With no commit yet, it starts from
-  `baseline.hcfg` in the config directory and commits it as epoch 1.
+  `baseline.hdata` in the config directory and commits it as epoch 1.
   A deploy that changes the baseline's listeners, sources, intake ceilings, table
   names or rate namespace, or removes a file, the asset root or an upstream the
   committed bundle reads, makes that commit stale: the start serves
-  `baseline.hcfg` instead and commits it as the next epoch, with nothing to roll
+  `baseline.hdata` instead and commits it as the next epoch, with nothing to roll
   back to. A committed epoch that is not stale and still fails to build, or a
   `committed.front` this version cannot read, stops the start with exit 65; the
-  operator removes `committed.front` to start again from `baseline.hcfg`.
+  operator removes `committed.front` to start again from `baseline.hdata`.
 
 ## Proxy deadlines
 
@@ -106,7 +106,7 @@ reloads, drains admitted exchanges within the stop deadline and exits through
 
 A reload is a wake, not a message. The signal carries no policy and no path.
 Before sending it, the operator writes the bundle as
-`bundle-<sha256>.hcfg` into the state directory, then atomically replaces
+`bundle-<sha256>.hdata` into the state directory, then atomically replaces
 `reload.json` in that directory:
 
 ```json
@@ -126,7 +126,7 @@ Each wake runs one attempt. The attempt validates first and publishes after:
 4. It commits the bundle as epoch `expected + 1` by atomically replacing
    `committed.front`, and then publishes it to new requests.
 
-A stale epoch, a digest mismatch, invalid HCFG, a changed listener or a refused
+A stale epoch, a digest mismatch, invalid Hirsel data, a changed listener or a refused
 grant consumes the wake and changes nothing: the committed record and the served
 policy stay as they were, and the service keeps running. On the signal path the
 refusal is written to stderr as `error <reason>`; a success is silent. The next

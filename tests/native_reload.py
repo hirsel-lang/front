@@ -12,7 +12,7 @@ committed record after a restart, a new lineage when a deploy removes a committe
 File route's file or changes an intake ceiling, response gzip in the shape of nginx-tests
 `gzip.t`, replies of unknown length in the shape of `proxy_chunked.t` and
 `http_keepalive.t`, and admission in the shape of `limit_req.t` and `limit_conn.t`. The
-transform and the admission are taken from `fixtures/registry.hcfg`, and
+transform and the admission are taken from `fixtures/registry.hdata`, and
 `--check-config` must accept that file and refuse what a reload refuses.
 """
 
@@ -39,7 +39,7 @@ import time
 PACKAGE = Path(__file__).resolve().parents[1]
 ADDRESS = b"Host: front.example\r\nCF-Connecting-IP: 192.0.2.1\r\n"
 TRANSFORM = re.search(r'\(\s*"text-gzip",\s*(Gzip\(.*?\)),\s*\)',
-                      (PACKAGE / "fixtures/registry.hcfg").read_text(), re.S)[1]
+                      (PACKAGE / "fixtures/registry.hdata").read_text(), re.S)[1]
 MIN_BYTES = int(re.search(r"min_bytes: (\d+)", TRANSFORM)[1])
 MAX_BYTES = int(re.search(r"max_bytes: (\d+)", TRANSFORM)[1])
 MEDIA = re.search(r'media_prefixes: \["([^"]+)"', TRANSFORM)[1]
@@ -54,7 +54,7 @@ def balanced(text, start):
     raise AssertionError("unbalanced")
 
 
-REGISTRY = (PACKAGE / "fixtures/registry.hcfg").read_text()
+REGISTRY = (PACKAGE / "fixtures/registry.hdata").read_text()
 ADMISSION = balanced(REGISTRY, REGISTRY.index("Admission("))
 SUBMIT = balanced(ADMISSION, re.search(r'"submit",\s*Class\(', ADMISSION).end() - 1)
 CLIENT = re.search(r'client: "([^"]+)"', SUBMIT)[1]
@@ -143,7 +143,7 @@ def write_atomic(path, data):
 
 def bundle(state, data):
     digest = hashlib.sha256(data).hexdigest()
-    write_atomic(state / f"bundle-{digest}.hcfg", data)
+    write_atomic(state / f"bundle-{digest}.hdata", data)
     return digest
 
 
@@ -610,15 +610,15 @@ def run(hirsel, binary, work, libraries, server):
     upstream_port = server.server_port
     a = settings(port, upstream_port)
     b = settings(port, upstream_port, "two.txt", 2, "next")
-    (config / "baseline.hcfg").write_bytes(a)
+    (config / "baseline.hdata").write_bytes(a)
     for name, body in [("one.txt", b"old\n"), ("two.txt", b"new\n"), ("ready.txt", b"ready\n")]:
         (config / name).write_bytes(body)
     (asset_files / "asset.txt").write_bytes(b"static asset\n")
     first, next_digest = bundle(state, a), bundle(state, b)
     unbound_config = b.replace(b'"front-config"', b'"not-granted"', 1)
     unbound = bundle(state, unbound_config)
-    (config / "unbound.hcfg").write_bytes(unbound_config)
-    (config / "registry.hcfg").write_text(REGISTRY)
+    (config / "unbound.hdata").write_bytes(unbound_config)
+    (config / "registry.hdata").write_text(REGISTRY)
     (config / "enrollment.json").write_bytes(b"{}\n")
     registry_ports = sorted(int(p) for p in re.findall(r"Upstream\(port: (\d+)", REGISTRY))
     ready_port = re.search(r"TcpPair\(port: (\d+)", REGISTRY)[1]
@@ -638,11 +638,11 @@ def run(hirsel, binary, work, libraries, server):
         command.extend(("--grant", grant))
     command.extend(("--dir", state))
     subprocess.run(command, check=True)
-    checked = subprocess.check_output([binary, "--check-config", "baseline.hcfg"], cwd=work)
+    checked = subprocess.check_output([binary, "--check-config", "baseline.hdata"], cwd=work)
     assert checked.splitlines()[0] == f"sha256={first}".encode(), checked
-    subprocess.run([binary, "--check-config", "registry.hcfg"], cwd=work, check=True,
+    subprocess.run([binary, "--check-config", "registry.hdata"], cwd=work, check=True,
                    stdout=subprocess.DEVNULL)
-    unchecked = subprocess.run([binary, "--check-config", "unbound.hcfg"], cwd=work,
+    unchecked = subprocess.run([binary, "--check-config", "unbound.hdata"], cwd=work,
                                capture_output=True)
     assert unchecked.returncode == 65, unchecked
     child = start(binary, work, origin, control)
@@ -704,7 +704,7 @@ def run(hirsel, binary, work, libraries, server):
         assert wake(control, state, 7, rollback=True) == b"error no previous bundle"
     finally:
         stop(child)
-    (config / "baseline.hcfg").write_bytes(settings(port, upstream_port, "two.txt",
+    (config / "baseline.hdata").write_bytes(settings(port, upstream_port, "two.txt",
                                                     ready_body_ms=1400))
     child = restart(binary, work, origin, control)
     try:
@@ -714,7 +714,7 @@ def run(hirsel, binary, work, libraries, server):
         stop(child)
     timed = a.replace(b"handler_ms: 2000,", b"handler_ms: 2000, write_ms: Some(600), "
                       b"proxy_idle_ms: Some(1200), proxy_lease_ms: Some(2100),", 1)
-    (config / "baseline.hcfg").write_bytes(timed)
+    (config / "baseline.hdata").write_bytes(timed)
     child = restart(binary, work, origin, control)
     try:
         relay_cutoff(origin, "/index.json", INDEX_BLOCKS[0], 1.2)

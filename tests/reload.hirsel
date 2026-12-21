@@ -24,7 +24,7 @@ fn config(files: Dir, host: String) -> Bytes waits {
         .unwrap(std.file.read_string_bounded(
         files,
         mut raw,
-        "registry.hcfg",
+        "registry.hdata",
         front_plan.CONFIG_BYTES_MAX,
     ))
     let (beginning, end) = option.unwrap(std.string.split_once(raw, "pkg.hirsel.ai"))
@@ -36,7 +36,7 @@ fn config(files: Dir, host: String) -> Bytes waits {
 
 fn store(files: Dir, snapshot: Bytes) -> String waits {
     let plan = result.unwrap(front_plan.compile(snapshot))
-    result.unwrap(std.file.replace(files, "bundle-\(plan.digest).hcfg", snapshot))
+    result.unwrap(std.file.replace(files, "bundle-\(plan.digest).hdata", snapshot))
     string.from(plan.digest)
 }
 
@@ -95,7 +95,7 @@ fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result
         },
     )
     let _ = take held
-    result.unwrap(std.file.replace(state, "bundle-\(third_id).hcfg", b"invalid"))
+    result.unwrap(std.file.replace(state, "bundle-\(third_id).hdata", b"invalid"))
     assert(
         match front_reload.apply(mut coord, 2, Reload(string.from(third_id)), stage) {
             Error(DigestMismatch) => true,
