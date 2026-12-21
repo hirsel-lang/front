@@ -1,0 +1,30 @@
+name: Package laws
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  schedule:
+    - cron: '10 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laws-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  laws:
+    uses: hirsel-lang/.github/.github/workflows/package-laws.yml@11b0538f2a0a177f1e6dff9fa81c74cca3e28200
+    with:
+      tests: |
+        . --grant Clock --grant Tasks --grant Fs --grant Net
+      package-store: vendor
+      required: |
+        hirsel.ai/front@1/laws/registry_route_selection
+        hirsel.ai/front@1/laws/registry_compiler_rejects_bad_policy
+        hirsel.ai/front@1/reload_laws/generations_refuse_stale_invalid_and_overlap
+      floors: '{". --grant Clock --grant Tasks --grant Fs --grant Net": 14}'

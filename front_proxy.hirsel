@@ -276,7 +276,7 @@ fn encoding(
         std.http1.accept_encoding(mut weights, value)
         at += 1
     }
-    if std.http1.wants_gzip(weights) {
+    if std.http1.negotiate(weights, std.http1.codings(true, true, false, false)) == Some(Gzip) {
         Compress
     } else {
         VaryOnly

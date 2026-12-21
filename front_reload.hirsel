@@ -185,8 +185,10 @@ fn persist(state: Dir, record: Record) -> Result[(), ReloadError] waits {
     std.codec.encode_bounded(codec, mut raw, record, size) ?=> |_| BadRecord
     match std.file.replace(state, STATE_FILE, raw) {
         Ok(()) => Ok(()),
-        Error(NotReplaced(error)) => Error(WriteFailure(error)),
-        Error(Unsynced(error)) => Error(DurabilityUnknown(error)),
+        Error(f) => match f.primary {
+            NotReplaced(error) => Error(WriteFailure(error)),
+            Unsynced(error) => Error(DurabilityUnknown(error)),
+        },
     }
 }
 

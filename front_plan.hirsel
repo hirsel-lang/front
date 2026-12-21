@@ -610,12 +610,11 @@ pub fn attribute(
     head: std.http1.Head,
     peer: std.http.TransportPeer,
 ) -> Result[Ip, u16] {
-    let field: View[String] = match (view plan.intakes[intake].source, peer) {
-        (TransportPeer, IpPeer(ip)) => return Ok(std.net.unmap_v4(ip)),
-        (RestrictedConnector(field, ..), UnixPeer) => field,
-        _ => return Error(400),
+    match (view plan.intakes[intake].source, peer) {
+        (TransportPeer, IpPeer(ip)) => Ok(std.net.unmap_v4(ip)),
+        (RestrictedConnector(field, ..), UnixPeer) => connector_ip(field, raw, head),
+        _ => Error(400),
     }
-    connector_ip(field, raw, head)
 }
 
 pub fn connector_ip(field: String, raw: Bytes, head: std.http1.Head) -> Result[Ip, u16] noalloc {

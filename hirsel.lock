@@ -3,11 +3,11 @@ pkg_v1.Lock(
     packages: [
         ("hirsel.ai/assets@1", LockRow(
             kind: Published(
-                version: "1.1.1",
-                root: "sha256:824d5d896962e61293cae8f05f16106e01997a035622d4f466f833f6cee25465",
+                version: "1.2.2",
+                root: "sha256:b125f6fe7805fac49229a4c64b662943d5020ec4ebad5a9916dcdfdc730fe052",
                 source: Store,
             ),
-            edges: ["std@1"],
+            edges: ["hirsel.ai/mime@1", "std@1"],
         )),
         ("hirsel.ai/front@1", LockRow(
             kind: Member(
@@ -15,6 +15,14 @@ pkg_v1.Lock(
                 dir: ".",
             ),
             edges: ["hirsel.ai/assets@1", "std@1"],
+        )),
+        ("hirsel.ai/mime@1", LockRow(
+            kind: Published(
+                version: "1.0.2",
+                root: "sha256:01014244059e875052fdc3eaf3bef9f38d8bdf22b3343affde7f6469bd6c1465",
+                source: Via("hirsel.ai/assets@1"),
+            ),
+            edges: ["std@1"],
         )),
         ("std@1", LockRow(
             kind: Toolchain,
