@@ -56,7 +56,7 @@ vendored assets package let both commands run offline. The native test needs
 Linux and a writable output directory.
 
 ```sh
-hirsel test . --frozen --package-store vendor --fixture files=fixtures --rerun --test-timeout 300
+hirsel test . --all --frozen --package-store vendor --fixture files=fixtures --rerun --test-timeout 300
 python3 tests/native_reload.py "$(command -v hirsel)" "$(mktemp -d)/hirsel-front"
 ```
 
