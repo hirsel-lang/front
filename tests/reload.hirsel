@@ -146,7 +146,9 @@ fn recovery_refuses_corrupt_receipt_and_revoked_active(
     let next = config(files, "next.hirsel.ai")
     let next_id = store(state, next)
     let mut coord = result.unwrap(front_reload.open(state, snapshot, kept, stage))
-    assert(result.unwrap(front_reload.apply(mut coord, 1, Reload(string.from(next_id)), stage)) == 2)
+    assert(
+        result.unwrap(front_reload.apply(mut coord, 1, Reload(string.from(next_id)), stage)) == 2,
+    )
     let _ = take coord
     assert(
         match front_reload.open(state, snapshot, kept, revoked) {
@@ -274,7 +276,8 @@ fn commit(
     ) -> Result[front_reload.Staged[front_serving.Serving], front_reload.ReloadError] waits {
         front_serving.stage(take proposed, launch)
     }
-    let mut coord = result.unwrap(front_reload.open(
+    let mut coord = result
+        .unwrap(front_reload.open(
         state,
         baseline,
         fn(input: front_reload.Input) -> Result[bool, front_reload.ReloadError] waits {
@@ -342,7 +345,10 @@ fn stale_record_starts_a_new_lineage(
     let ceiling = replaced(a, "sockets: 256", "sockets: 255")
     let ceiling_id = result.unwrap(front_plan.compile(ceiling)).digest
     assert(started(start(state, deploy, ceiling, n, c, tasks), 5, ceiling_id))
-    assert(commit(state, deploy, ceiling, replaced(moved, "sockets: 256", "sockets: 255"), n, c, tasks) == 6)
+    assert(
+        commit(state, deploy, ceiling, replaced(moved, "sockets: 256", "sockets: 255"), n, c, tasks)
+            == 6,
+    )
     let upstream = replaced(ceiling, "Upstream(port: 8113", "Upstream(port: 8114")
     let upstream_id = result.unwrap(front_plan.compile(upstream)).digest
     assert(started(start(state, deploy, upstream, n, c, tasks), 7, upstream_id))

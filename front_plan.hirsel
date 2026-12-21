@@ -453,9 +453,7 @@ pub fn forwarded(plan: Plan, route: u64, name: Bytes) -> bool {
     !(plan.routes[route].strip_cookie && front_v1.ascii_equal(text, "cookie"))
 }
 
-pub type Selection: send =
-    Admit(u64)
-    | Refused(status: u16, allow: Option[String])
+pub type Selection: send = Admit(u64) | Refused(status: u16, allow: Option[String])
 
 pub fn select(
     plan: Plan,

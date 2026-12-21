@@ -182,8 +182,10 @@ fn gated_piece(mut g: GatedPull) -> Result[Option[std.stream.Piece], ()] waits {
     let (
         reply,
         incoming,
-    ): (Sender[Result[std.stream.Slice, ()]], Receiver[Result[std.stream.Slice, ()]]) =
-        channel.new(1)
+    ): (
+        Sender[Result[std.stream.Slice, ()]],
+        Receiver[Result[std.stream.Slice, ()]],
+    ) = channel.new(1)
     channel.send(g.pull, std.stream.Read(offset: 4, length: 4, reply: take reply)) ?=> |_| ()
     let slice = (channel.receive(incoming) ?=> |_| ())?
     Ok(Some(Lent(take slice)))
@@ -191,10 +193,18 @@ fn gated_piece(mut g: GatedPull) -> Result[Option[std.stream.Piece], ()] waits {
 
 // Larger than Linux loopback tcp_wmem + tcp_rmem so an unread client socket stalls the writer.
 const MEASURED_CHUNK: u64 = 4096
+
 const MEASURED_CHUNKS: u64 = 4096
+
 const MEASURED_BYTES: u64 = MEASURED_CHUNK * MEASURED_CHUNKS
 
-fn drain_bytes(take from: ReadHalf, take _output: WriteHalf, already: u64, total: u64, until: Until) waits {
+fn drain_bytes(
+    take from: ReadHalf,
+    take _output: WriteHalf,
+    already: u64,
+    total: u64,
+    until: Until,
+) waits {
     let mut input = take from
     let mut received = already
     let mut scratch: Bytes = list.with_capacity(65536)
@@ -214,7 +224,10 @@ fn credit_handler(
     selected: CreditHandled,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let mut lease: Option[front_rate.Lease] = None
-    let (decision, take credit) = front_rate.admit(
+    let (
+        decision,
+        take credit,
+    ) = front_rate.admit(
         selected.connection.rate,
         selected.shared.rule,
         V4(192, 0, 2, 1),
@@ -247,14 +260,16 @@ fn credit_handler(
         let driver = fn(take seed: std.stream.Seed, take reader: Sender[std.stream.Read]) waits {
             std.stream.produce_pieces(take seed, GatedPull(pull: take reader, step: 0), gated_piece)
         }
-        Stream(std.stream.spec_fixed(
-            req,
-            code,
-            8,
-            room,
-            channel.sender(selected.connection.pull),
-            take driver,
-        )?)
+        Stream(
+            std.stream.spec_fixed(
+                req,
+                code,
+                8,
+                room,
+                channel.sender(selected.connection.pull),
+                take driver,
+            )?,
+        )
     } else {
         let ask = std.http_client.Request(
             method: "GET",
@@ -291,7 +306,8 @@ fn make_plan(cap: u64, status: u16) -> Arc[CreditPlan] {
         }
         result.unwrap(std.router.add(mut builder, "GET", path, take route))
     }
-    arc.new(CreditPlan(
+    arc
+        .new(CreditPlan(
         routes: arc.new(result.unwrap(std.router.build(take builder))),
         shared: arc.new(CreditShared(rule: test_rule(cap), status: status)),
     ))
@@ -373,7 +389,8 @@ fn run_server(take job: ServerJob) waits {
         make_session: None,
     )
     let (err, _) = provide.stderr(bytes 0, None)
-    result.unwrap(std.http.serve_planned(
+    result
+        .unwrap(std.http.serve_planned(
         Listeners(take listeners, None),
         clock,
         tasks,
@@ -513,8 +530,12 @@ fn slow_sink_holds_send_credit_until_wire_settles(
         take halt,
     ) = open_credit_server(n, c, tasks, latest.handle(root), rate, origin)
 
-    let (take r1, take w1, take buf1, h1) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
+    let (
+        take r1,
+        take w1,
+        take buf1,
+        h1,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
     let gate1 = result.unwrap(channel.receive_until(up_gates, until))
     let (take r2, take w2, take buf2, h2) = start_get(n, addr, string.from("/measured"), until)
     assert(h2.status == 200)
@@ -527,8 +548,12 @@ fn slow_sink_holds_send_credit_until_wire_settles(
     finish_mid_body(take r1, take w1, take buf1, h1, until)
     assert(wait_probe(n, c, addr, 200, until))
 
-    let (take r3, take w3, take buf3, h3) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
+    let (
+        take r3,
+        take w3,
+        take buf3,
+        h3,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
     let gate3 = result.unwrap(channel.receive_until(up_gates, until))
     assert(probe_status(n, addr, until) == 503)
 
@@ -570,21 +595,33 @@ fn stream_fixed_and_relayed_hold_credit_until_wire_settles(
         take halt,
     ) = open_credit_server(n, c, tasks, latest.handle(root), rate, origin)
 
-    let (take r1, take w1, take buf1, h1) =
-        start_mid_body(n, c, addr, string.from("/fixed"), 200, until)
+    let (
+        take r1,
+        take w1,
+        take buf1,
+        h1,
+    ) = start_mid_body(n, c, addr, string.from("/fixed"), 200, until)
     assert(probe_status(n, addr, until) == 503)
-    let std.stream.Read(offset: _, length: _, reply: take pull_reply) =
-        result.unwrap(channel.receive_until(pulls, until))
+    let std.stream.Read(
+        offset: _,
+        length: _,
+        reply: take pull_reply,
+    ) = result.unwrap(channel.receive_until(pulls, until))
     let tail = shared.new(std.http.copy_bytes(b"efgh"))
-    result.unwrap(channel.send(
+    result
+        .unwrap(channel.send(
         pull_reply,
         Ok(option.unwrap(std.stream.slice(shared.share(tail), 0, 4))),
     ))
     finish_mid_body(take r1, take w1, take buf1, h1, until)
     assert(wait_probe(n, c, addr, 200, until))
 
-    let (take r2, take w2, take buf2, h2) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
+    let (
+        take r2,
+        take w2,
+        take buf2,
+        h2,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
     let gate = result.unwrap(channel.receive_until(up_gates, until))
     assert(probe_status(n, addr, until) == 503)
     result.unwrap(channel.send(gate, ()))
@@ -622,16 +659,28 @@ fn reload_preserves_credits_and_cap_across_resize(
         take halt,
     ) = open_credit_server(n, c, tasks, latest.handle(root), rate, origin)
 
-    let (take r1, take w1, take buf1, h1) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 201, until)
+    let (
+        take r1,
+        take w1,
+        take buf1,
+        h1,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 201, until)
     let g1 = result.unwrap(channel.receive_until(up_gates, until))
-    let (take r2, take w2, take buf2, h2) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 201, until)
+    let (
+        take r2,
+        take w2,
+        take buf2,
+        h2,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 201, until)
     let g2 = result.unwrap(channel.receive_until(up_gates, until))
 
     latest.publish(root, make_plan(3, 202))
-    let (take r3, take w3, take buf3, h3) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 202, until)
+    let (
+        take r3,
+        take w3,
+        take buf3,
+        h3,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 202, until)
     let g3 = result.unwrap(channel.receive_until(up_gates, until))
     assert(probe_status(n, addr, until) == 503)
 
@@ -643,11 +692,19 @@ fn reload_preserves_credits_and_cap_across_resize(
     result.unwrap(channel.send(g3, ()))
     finish_mid_body(take r3, take w3, take buf3, h3, until)
 
-    let (take s1, take sw1, take sbuf1, sh1) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 202, until)
+    let (
+        take s1,
+        take sw1,
+        take sbuf1,
+        sh1,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 202, until)
     let sg1 = result.unwrap(channel.receive_until(up_gates, until))
-    let (take s2, take sw2, take sbuf2, sh2) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 202, until)
+    let (
+        take s2,
+        take sw2,
+        take sbuf2,
+        sh2,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 202, until)
     let sg2 = result.unwrap(channel.receive_until(up_gates, until))
 
     latest.publish(root, make_plan(1, 203))
@@ -660,8 +717,12 @@ fn reload_preserves_credits_and_cap_across_resize(
 
     result.unwrap(channel.send(sg2, ()))
     finish_mid_body(take s2, take sw2, take sbuf2, sh2, until)
-    let (take s3, take sw3, take sbuf3, sh3) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 203, until)
+    let (
+        take s3,
+        take sw3,
+        take sbuf3,
+        sh3,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 203, until)
     let sg3 = result.unwrap(channel.receive_until(up_gates, until))
     assert(probe_status(n, addr, until) == 503)
     result.unwrap(channel.send(sg3, ()))
@@ -669,14 +730,26 @@ fn reload_preserves_credits_and_cap_across_resize(
     assert(wait_probe(n, c, addr, 203, until))
 
     latest.publish(root, make_plan(3, 200))
-    let (take b1, take bw1, take bbuf1, bh1) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
+    let (
+        take b1,
+        take bw1,
+        take bbuf1,
+        bh1,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
     let bg1 = result.unwrap(channel.receive_until(up_gates, until))
-    let (take b2, take bw2, take bbuf2, bh2) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
+    let (
+        take b2,
+        take bw2,
+        take bbuf2,
+        bh2,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
     let bg2 = result.unwrap(channel.receive_until(up_gates, until))
-    let (take b3, take bw3, take bbuf3, bh3) =
-        start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
+    let (
+        take b3,
+        take bw3,
+        take bbuf3,
+        bh3,
+    ) = start_mid_body(n, c, addr, string.from("/relayed"), 200, until)
     let bg3 = result.unwrap(channel.receive_until(up_gates, until))
     assert(probe_status(n, addr, until) == 503)
     result.unwrap(channel.send(bg1, ()))

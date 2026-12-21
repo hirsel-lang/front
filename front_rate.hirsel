@@ -303,7 +303,8 @@ fn resize_class(mut pool: ClassCredits, new_cap: u64) -> bool {
     let old_rx = replace(mut pool.rx, take new_rx)
     pool.cap = new_cap
     if in_flight > 0 {
-        pool.draining = Some(DrainingCredits(
+        pool
+            .draining = Some(DrainingCredits(
             rx: take old_rx,
             outstanding: in_flight,
             discard: discard,
@@ -312,7 +313,11 @@ fn resize_class(mut pool: ClassCredits, new_cap: u64) -> bool {
     true
 }
 
-fn take_credit(mut ledger: Ledger, class_id: u64, cap: u64) -> Result[std.http.SendCredit, Decision] {
+fn take_credit(
+    mut ledger: Ledger,
+    class_id: u64,
+    cap: u64,
+) -> Result[std.http.SendCredit, Decision] {
     if let Some(mut pool) = ledger.credits[class_id] {
         drain_class(mut pool)
         if pool.cap != cap && !resize_class(mut pool, cap) {
@@ -391,10 +396,7 @@ fn respond(mut ledger: Ledger, take ask: Ask, at: u64) {
     }
 }
 
-fn settle(
-    mut ledger: Ledger,
-    take lost: (Decision, Option[std.http.SendCredit], Option[Lease]),
-) {
+fn settle(mut ledger: Ledger, take lost: (Decision, Option[std.http.SendCredit], Option[Lease])) {
     let (_, take _credit, take kept) = take lost
     let Some(take lease) = take kept else {
         return
