@@ -34,6 +34,7 @@ pkg_v1.Package(
             ("tests/service.hirsel", "service_laws"),
             ("tests/credit.hirsel", "credit_laws"),
             ("tests/coding.hirsel", "coding_laws"),
+            ("tests/framing.hirsel", "framing_laws"),
         ],
         root_limit: Some(134217728),
         grants: [ReadOnlyDir("fixtures")],
@@ -53,13 +54,23 @@ pkg_v1.Package(
             (
                 "hirsel.ai/front@1/reload_laws/stale_record_starts_a_new_lineage",
                 TestRun(
-                    grant_change: Some(ReplaceAll([Clock, Tasks, ReadOnlyDir("fixtures"), Dir(".")])),
+                    grant_change: Some(ReplaceAll([
+                        Clock,
+                        Tasks,
+                        ReadOnlyDir("fixtures"),
+                        Dir("."),
+                    ])),
                 ),
             ),
             (
                 "hirsel.ai/front@1/reload_laws/debt_outlives_generation_and_bucket_resize",
                 TestRun(
-                    grant_change: Some(ReplaceAll([Clock, Tasks, ReadOnlyDir("fixtures"), Dir(".")])),
+                    grant_change: Some(ReplaceAll([
+                        Clock,
+                        Tasks,
+                        ReadOnlyDir("fixtures"),
+                        Dir("."),
+                    ])),
                 ),
             ),
             (
@@ -86,6 +97,83 @@ pkg_v1.Package(
             ),
             (
                 "hirsel.ai/front@1/credit_laws/reload_preserves_credits_and_cap_across_resize",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/ambiguous_framing_never_reaches_the_upstream",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/broken_uploads_never_look_complete_upstream",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/slow_and_large_uploads_arrive_exactly",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/upstream_failures_before_the_head_are_gateway_errors",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/upstream_failures_after_the_head_cut_the_reply",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/surplus_upstream_bytes_never_answer_the_next_request",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/concurrent_uploads_get_their_own_replies",
                 TestRun(
                     grant_change: Some(ReplaceAll([
                         Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
