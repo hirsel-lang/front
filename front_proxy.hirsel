@@ -228,12 +228,12 @@ fn headers(
 }
 
 /// A whole-buffer `std.flate.encode` above level 0 admits one normal encoder: its input
-/// window, 32 KiB history, hash chains, token buffer and code tables, 201,384 B
+/// window, 32 KiB history, hash chains, token buffer and code tables, 266,856 B
 /// (api/flate.md). This rounds it up for allocator slack.
-const GZIP_CODEC_BYTES: u64 = 262144
+const GZIP_CODEC_BYTES: u64 = 327680
 
 /// The largest gzip stream of length input bytes. No block is longer than stored: 5 header
-/// bytes and one byte of bit padding. Every block but the last covers at least 14,560
+/// bytes and one byte of bit padding. Every block but the last covers at least 16,384
 /// input bytes (api/flate.md), and the gzip header and trailer add 18 bytes.
 pub fn gzip_bound(length: u64) -> u64 noalloc {
     length + (length / 14560 + 1) * 6 + 18
