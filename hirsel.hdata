@@ -21,7 +21,7 @@ pkg_v1.Package(
                 package: "hirsel.ai/assets",
                 major: 1,
                 root: "sha256:9263640d446db9a8ef4143f3660a6664d5fd067def55416e6c8b6d9c99c5d241",
-                locator: Git(url: "https://github.com/hirsel-lang/assets", rev: "2fd14656ade5b3306ef83fda78a8f5a13fa29633", reference: None, dir: None),
+                locator: Store,
                 authority: [Dir, Stderr],
             ),
         ),
