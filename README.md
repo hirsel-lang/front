@@ -70,12 +70,18 @@ grant, and `Net` must include `UnixListen control reload.sock`:
 
 ```sh
 hirsel build . --frozen --package-store vendor --entry hirsel.ai/front@1/main/main \
-  --output /opt/front/hirsel-front \
+  --output /opt/front/hirsel-front --set build.root_limit=1342177280 \
   --grant Clock --grant Tasks --grant Process --grant Stdin --grant Stdout --grant Stderr \
   --grant ReadOnlyDir=/etc/front/config --grant ReadOnlyDir=/srv/front/assets \
   --grant 'Net=UnixRoot tunnel /run/front/tunnel;UnixListen tunnel origin.sock;UnixRoot control /run/front/control;UnixListen control reload.sock;Listen ::/0 9090-9090;Listen 0.0.0.0/0 9090-9090;Connect 127.0.0.1/32 8080-8080' \
   --dir /var/lib/front
 ```
+
+`build.root_limit` must cover what the config can hold at once, which is reserved
+at start: mostly `sockets` times `handler_bytes` of each intake. The value above
+(1.25 GiB) fits `fixtures/registry.hdata`, whose public intake reserves 256 times
+4 MiB. The package's own default, 128 MiB, stops that config at start with
+`Capacity(requested: 1093660936, ...)`.
 
 Only this entry, built standalone for Linux with those grants, gets the reload
 wake. It blocks SIGHUP before its workers start and reads it from a signalfd as
