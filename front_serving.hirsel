@@ -213,7 +213,7 @@ fn bind_action(
             let mut segments: List[String] = list.new()
             std.router.request_segments(mut segments, string.as_bytes(mount))
                 ?=> |_| Binding("invalid asset mount")
-            let manifest = assets.from_dir(launch.asset_files, take segments)
+            let manifest = assets.from_dir(launch.asset_files, take segments, InPlace)
                 ?=> |_| Binding("could not index the granted asset directory")
             StaticAssets(arc.new(take manifest))
         },
