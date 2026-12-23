@@ -20,7 +20,7 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/assets",
                 major: 1,
-                root: "sha256:58e855ea59689e0eeebf5bc87fb9cf6b20f83c9ed5b08410f2b1b5793756b38f",
+                root: "sha256:40b4949defc97de96b37b7506ba9ed9a5c06fb5da294089a4614be765ef6f89c",
                 locator: Store,
                 authority: [Dir, Stderr],
             ),
