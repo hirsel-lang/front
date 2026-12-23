@@ -461,8 +461,8 @@ fn no_body(mut _buffer: Bytes, _sink: scoped fn(Bytes) -> bool waits) -> bool {
 }
 
 pub fn private_request(req: std.http.Request, cache: front_v1.CachePolicy) -> bool {
-    if std.http.field(req, b"authorization") != None
-        || std.http.field(req, b"mcp-session-id") != None {
+    if std.http.field(req, string.as_bytes("authorization")) != None
+        || std.http.field(req, string.as_bytes("mcp-session-id")) != None {
         return true
     }
     for name in cache.private_request_fields {

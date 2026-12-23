@@ -263,7 +263,7 @@ fn handle(
             std.http.segments(req),
             std.http.method(req),
             string.as_bytes(origin),
-            std.http.field(req, b"host"),
+            std.http.field(req, string.as_bytes("host")),
         )
     }
     let Ok(take chosen) = take decided else {
