@@ -455,6 +455,9 @@ pub fn forwarded(plan: Plan, route: u64, name: Bytes) -> bool {
 
 pub type Selection: send = Admit(u64) | Refused(status: u16, allow: Option[String])
 
+// Steps one route choice may take before the request is refused with 503.
+pub const SELECT_STEPS: u64 = 32768
+
 pub fn select(
     plan: Plan,
     intake: u64,
@@ -462,14 +465,51 @@ pub fn select(
     target: Bytes,
     authority: Option[View[Bytes]],
 ) -> Selection {
-    let i = view plan.intakes[intake]
-    if let Some(host) = i.host {
+    let query_at = match checked_path(plan, intake, target, authority) {
+        Ok(at) => at,
+        Error(status) => return Refused(status: status, allow: None),
+    }
+    let mut segments: List[String] = list.new()
+    if let Error(_) = std.router.request_segments(mut segments, list.slice(target, 0, query_at)) {
+        return Refused(status: 400, allow: None)
+    }
+    let table = plan.intakes[intake].table
+    let Some(row) = std.router.route_key(plan.tables[table].index, b"GET", segments) else {
+        return Refused(status: 404, allow: None)
+    }
+    admit(plan, table, row, segments, method, target, query_at)
+}
+
+/// Decides as `select` does, from the table row and segments the serving router matched.
+pub fn select_row(
+    plan: Plan,
+    intake: u64,
+    row: u64,
+    segments: List[String],
+    method: Bytes,
+    target: Bytes,
+    authority: Option[View[Bytes]],
+) -> Selection {
+    match checked_path(plan, intake, target, authority) {
+        Ok(at) => admit(plan, plan.intakes[intake].table, row, segments, method, target, at),
+        Error(status) => Refused(status: status, allow: None),
+    }
+}
+
+// Checks the authority, then the path. Returns where the path ends.
+fn checked_path(
+    plan: Plan,
+    intake: u64,
+    target: Bytes,
+    authority: Option[View[Bytes]],
+) -> Result[u64, u16] {
+    if let Some(host) = view plan.intakes[intake].host {
         let ok = match authority {
             Some(a) => std.http1.equal_ascii(a, string.as_bytes(host)),
             None => false,
         }
         if !ok {
-            return Refused(status: 421, allow: None)
+            return Error(421)
         }
     }
     let n = list.len(target)
@@ -480,18 +520,22 @@ pub fn select(
             break
         }
     }
-    let path = list.slice(target, 0, q)
-    if !front_v1.request_path(path) {
-        return Refused(status: 400, allow: None)
+    if !front_v1.request_path(list.slice(target, 0, q)) {
+        return Error(400)
     }
-    let mut segments: List[String] = list.new()
-    if let Error(_) = std.router.request_segments(mut segments, path) {
-        return Refused(status: 400, allow: None)
-    }
-    let table = view plan.tables[i.table]
-    let Some(row) = std.router.route_key(table.index, b"GET", segments) else {
-        return Refused(status: 404, allow: None)
-    }
+    Ok(q)
+}
+
+fn admit(
+    plan: Plan,
+    table_index: u64,
+    row: u64,
+    segments: List[String],
+    method: Bytes,
+    target: Bytes,
+    query_at: u64,
+) -> Selection {
+    let table = view plan.tables[table_index]
     let mut chosen = table.rows[row].route
     for f in plan.routes[chosen].refinements {
         let Some(shape) = plan.routes[f].refinement else {
@@ -503,8 +547,9 @@ pub fn select(
         }
     }
     let r = view plan.routes[chosen]
-    let query = if q < n {
-        Some(list.slice(target, q + 1, n))
+    let n = list.len(target)
+    let query = if query_at < n {
+        Some(list.slice(target, query_at + 1, n))
     } else {
         None
     }

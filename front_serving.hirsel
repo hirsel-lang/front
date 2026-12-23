@@ -148,11 +148,13 @@ pub fn bind(
         list.push(mut rules, take rule)
     }
     let mut builder: std.router.Builder[Handled] = std.router.builder()
+    let mut tag = 0u64
     for row in plan.tables[table].rows {
+        tag += 1
         let route = view plan.routes[row.route]
         let mut handler = std.router.raw(handle)
         handler.body_max = Some(route.registration_body_max)
-        std.router.add_tagged(mut builder, row.method, row.pattern, row.route + 1, take handler)
+        std.router.add_tagged(mut builder, row.method, row.pattern, tag, take handler)
             ?=> |_| Binding("could not register route")
     }
     let routes = std.router.build(take builder) ?=> |_| Binding("could not index routes")
@@ -253,13 +255,20 @@ fn handle(
     let Some(take origin) = std.http.origin_target(req) else {
         return Ok(Reply(std.http.response(400, list.new(), false)?))
     }
-    let chosen = front_plan.select(
-        state.plan,
-        state.intake,
-        std.http.method(req),
-        string.as_bytes(origin),
-        std.http.field(req, b"host"),
-    )
+    let decided = bound steps front_plan.SELECT_STEPS {
+        front_plan.select_row(
+            state.plan,
+            state.intake,
+            std.http.route_tag(req) - 1,
+            std.http.segments(req),
+            std.http.method(req),
+            string.as_bytes(origin),
+            std.http.field(req, b"host"),
+        )
+    }
+    let Ok(take chosen) = take decided else {
+        return std.http.empty_reply(503, true)
+    }
     match take chosen {
         Refused(status, allow: take allow) => {
             let mut response = std.http.response(status, list.new(), false)?
@@ -598,6 +607,11 @@ fn body_policy(plan: Generation, head: std.http.AdmissionHead[Handled]) -> std.h
     let Some(origin) = head.origin_target else {
         return KeepCap
     }
+    // Without a body the cap decides nothing, and `handle` chooses the route.
+    // A long target is still measured here, where running out of steps answers 503.
+    if head.framing == Empty && string.byte_len(origin) <= 1024 {
+        return KeepCap
+    }
     let state = view plan.value.state
     match front_plan.select(
         state.plan,
@@ -633,7 +647,7 @@ pub fn run(take server: Server) -> Result[(), std.http.ServeError] waits {
         (),
     ] = std.http.PlanServing(
         routes: router,
-        body_policy: Some(std.http.BodyPolicy(steps: 32768, decide: body_policy)),
+        body_policy: Some(std.http.BodyPolicy(steps: front_plan.SELECT_STEPS, decide: body_policy)),
         state: serving_state,
         connection_bytes: context,
         make_connection: fn() -> Connection {

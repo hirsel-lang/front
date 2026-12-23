@@ -45,9 +45,10 @@ jobs:
         hirsel.ai/front@1/laws/registry_connector_identity
         hirsel.ai/front@1/laws/registry_route_policies
         hirsel.ai/front@1/laws/registry_route_selection
+        hirsel.ai/front@1/laws/served_requests_follow_the_plan
         hirsel.ai/front@1/reload_laws/debt_outlives_generation_and_bucket_resize
         hirsel.ai/front@1/reload_laws/generations_refuse_stale_invalid_and_overlap
         hirsel.ai/front@1/reload_laws/recovery_refuses_corrupt_receipt_and_revoked_active
         hirsel.ai/front@1/reload_laws/stale_record_starts_a_new_lineage
         hirsel.ai/front@1/service_laws/exhausted_accept_keeps_taking_wakes
-      floors: '{". --grant Clock --grant Tasks --grant Fs --grant Net": 24}'
+      floors: '{". --grant Clock --grant Tasks --grant Fs --grant Net": 25}'

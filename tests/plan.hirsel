@@ -282,3 +282,133 @@ fn digest_keeps_leading_zero_bytes() -> Result[(), String] {
     )
     Ok(())
 }
+
+const PUBLIC: String = "pkg.hirsel.ai"
+
+type Origin: send {
+    listener: Listener,
+    clock: Clock,
+    tasks: Tasks,
+    cfg: std.http.Config,
+    plans: front_reload.Plans[front_serving.Serving],
+    rate: front_rate.Handle,
+    stop: Receiver[u64],
+}
+
+fn serve_origin(take job: Origin) waits {
+    let Origin(
+        listener: take listener,
+        clock,
+        tasks,
+        cfg: take cfg,
+        plans: take plans,
+        rate: take rate,
+        stop: take stop,
+    ) = take job
+    let (errors, _) = provide.stderr(bytes 0, None)
+    let mut listeners: List[Listener] = list.with_capacity(1)
+    list.push(mut listeners, take listener)
+    result
+        .unwrap(front_serving
+        .run(front_serving.Server(
+        ingress: Listeners(take listeners, None),
+        clock: clock,
+        tasks: tasks,
+        err: errors,
+        cfg: take cfg,
+        plans: take plans,
+        rate: take rate,
+        stop: take stop,
+    )))
+}
+
+fn served(n: Net, address: Addr, raw: Bytes, until: Until) -> String waits {
+    let (take from, take to) = net.split(result.unwrap(host.connect(n, address, until)))
+    let mut input = take from
+    let mut output = take to
+    let mut sent = 0u64
+    while sent < list.len(raw) {
+        let part = list.slice(raw, sent, list.len(raw))
+        sent += result.unwrap(host.send_pair(mut output, part, b"", until))
+    }
+    let mut wire: Bytes = list.with_capacity(65536)
+    while result.unwrap(host.recv_bounded(mut input, mut wire, 4096, until)) > 0 {}
+    string.from(option.unwrap(string.view_utf8(wire)))
+}
+
+@test
+fn served_requests_follow_the_plan(
+    files: Dir,
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let snapshot = registry_source(files)
+    let plan = result
+        .unwrap(front_plan
+        .compile(with_replacement(
+        snapshot,
+        "path: \"enrollment.json\"",
+        "path: \"registry.hdata\"",
+    )))
+    let launch = result.unwrap(front_serving.make_launch(take plan, files, files, n, c, tasks))
+    let mut inputs: List[front_reload.Input] = list.new()
+    let serving = result.unwrap(front_serving.bind(arc.share(launch.plan), 0, launch, mut inputs))
+    let (rate, take ledger) = result.unwrap(front_rate.start(launch.plan.admission, c, tasks))
+    let (take listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
+    let (stop, stopped): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let server = task.spawn(
+        tasks,
+        bytes 16777216,
+        Origin(
+            listener: take listener,
+            clock: c,
+            tasks: tasks,
+            cfg: front_serving.limits(launch.plan.intakes[0]),
+            plans: front_reload.fixed(take serving, launch.plan.digest),
+            rate: front_rate.share(rate),
+            stop: take stopped,
+        ),
+        serve_origin,
+    )
+    let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 30000))
+    let mut long = string.new()
+    for _ in 0u64 .. 12000 {
+        string.push(mut long, "a")
+    }
+    for (
+        method,
+        target,
+        host_,
+        body,
+        status,
+        part,
+    ) in [
+        ("GET", "/sitemap.xml", PUBLIC, "", "200", "<urlset"),
+        ("GET", "/assets/registry.hdata", PUBLIC, "", "200", "Forwarding("),
+        ("GET", "/.well-known/hirsel-registry.json", PUBLIC, "", "200", "application/json"),
+        ("GET", "/%61ssets/registry.hdata", PUBLIC, "", "200", "Forwarding("),
+        ("GET", "/assets/%2e%2e/registry.hdata", PUBLIC, "", "400", ""),
+        ("GET", "/sitemap.xml", "other.example", "", "421", ""),
+        ("GET", "/p/name@1/1.2.3/metadata.json?deps", PUBLIC, "", "400", ""),
+        ("GET", "/status/checkpoint?", PUBLIC, "", "400", ""),
+        ("GET", "/v1/submit", PUBLIC, "", "405", "Allow: POST\r\n"),
+        ("PATCH", "/sitemap.xml", PUBLIC, "", "405", "Allow: GET, HEAD\r\n"),
+        ("GET", "/assets/\(long)", PUBLIC, "", "503", "Retry-After: 1\r\n"),
+        ("GET", "/sitemap.xml", PUBLIC, "Content-Length: 1048577\r\n", "413", ""),
+        ("GET", "/status/checkpoint?", PUBLIC, "Content-Length: 1\r\n", "400", ""),
+    ] {
+        let raw = "\(method) \(target) HTTP/1.1\r\nHost: \(host_)\r\nConnection: close\r\n\(body)\r\n"
+        let wire = served(n, address, string.as_bytes(raw), until)
+        if !std.string.starts_with(wire, "HTTP/1.1 \(status) ")
+            || !std.string.contains(wire, part) {
+            return Error(
+                "\(method) \(host_) \(string.slice(target, 0, order.min(string.byte_len(target), 40))) \(body): \(string.slice(wire, 0, order.min(string.byte_len(wire), 200)))",
+            )
+        }
+    }
+    result.unwrap(channel.send(stop, clock.deadline_after_ms(host.mono_ns(c), 2000)))
+    let _ = result.unwrap(task.join(take server))
+    let _ = std.task.cancel_join(take ledger)
+    Ok(())
+}
