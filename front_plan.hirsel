@@ -268,26 +268,22 @@ fn build_tables(cfg: front_v1.Config, names: List[String], routes: List[Route]) 
 fn build_intakes(cfg: front_v1.Config, names: List[String]) -> List[Intake] {
     let mut intakes: List[Intake] = list.with_capacity(map.len(cfg.intakes))
     for (id, intake) in cfg.intakes {
-        list.push(mut intakes, build_intake(names, id, intake))
+        list.push(
+            mut intakes,
+            Intake(
+                id: string.from(id),
+                listener: clone(intake.listener),
+                source: clone(intake.source),
+                host: match intake.authority {
+                    ExactHost(h) => Some(string.from(h)),
+                    AnyAuthority => None,
+                },
+                table: position(names, intake.table),
+                limits: clone(intake.limits),
+            ),
+        )
     }
     take intakes
-}
-
-// The checked native compiler reports a double-drop in a map loop
-// when this record's authority match is evaluated inside list.push.
-fn build_intake(names: List[String], id: String, intake: front_v1.Intake) -> Intake {
-    let host: Option[String] = match intake.authority {
-        ExactHost(h) => Some(string.from(h)),
-        AnyAuthority => None,
-    }
-    Intake(
-        id: string.from(id),
-        listener: clone(intake.listener),
-        source: clone(intake.source),
-        host: take host,
-        table: position(names, intake.table),
-        limits: clone(intake.limits),
-    )
 }
 
 fn build_route(cfg: front_v1.Config, names: List[String], id: String, r: front_v1.Route) -> Route {
