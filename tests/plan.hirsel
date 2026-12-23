@@ -354,7 +354,11 @@ fn served_requests_follow_the_plan(
     let launch = result.unwrap(front_serving.make_launch(take plan, files, files, n, c, tasks))
     let mut inputs: List[front_reload.Input] = list.new()
     let serving = result.unwrap(front_serving.bind(arc.share(launch.plan), 0, launch, mut inputs))
-    let (rate, take ledger) = result.unwrap(front_rate.start(launch.plan.admission, c, tasks))
+    let (
+        rate,
+        take ledger,
+    ) = result
+        .unwrap(front_rate.start(launch.plan.admission, front_plan.sockets(launch.plan), c, tasks))
     let (take listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let (stop, stopped): (Sender[u64], Receiver[u64]) = channel.new(1)
     let server = task.spawn(
@@ -407,6 +411,118 @@ fn served_requests_follow_the_plan(
             )
         }
     }
+    result.unwrap(channel.send(stop, clock.deadline_after_ms(host.mono_ns(c), 2000)))
+    let _ = result.unwrap(task.join(take server))
+    let _ = std.task.cancel_join(take ledger)
+    Ok(())
+}
+
+type Peer: send {
+    input: ReadHalf,
+    output: WriteHalf,
+}
+
+/// Every socket the intake allows asks the rate ledger in the same burst, round after round.
+/// Only the rate decides: `burst` + 1 requests from one address pass, the others get 429.
+@test
+fn full_intake_is_refused_only_by_rate(
+    files: Dir,
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let mut snapshot = registry_source(files)
+    for (
+        from,
+        to,
+    ) in [
+        ("per_source: 64", "per_source: 256"),
+        ("handler_bytes: 4194304", "handler_bytes: 524288"),
+        ("max_bytes: 524288", "max_bytes: 4096"),
+        (
+            "(\"writer-assets\", Bucket(interval_ns: 50000000, burst: 40))",
+            "(\"writer-assets\", Bucket(interval_ns: 60000000000, burst: 40))",
+        ),
+    ] {
+        snapshot = string
+            .from(option.unwrap(string.view_utf8(with_replacement(snapshot, from, to))))
+    }
+    let plan = result
+        .unwrap(front_plan
+        .compile(with_replacement(
+        snapshot,
+        "path: \"enrollment.json\"",
+        "path: \"registry.hdata\"",
+    )))
+    let launch = result.unwrap(front_serving.make_launch(take plan, files, files, n, c, tasks))
+    let sockets = launch.plan.intakes[0].limits.sockets
+    assert(sockets == 256)
+    let front_serving.Prepared(
+        origin_cfg: take cfg,
+        origin_budget,
+        ..,
+    ) = result.unwrap(front_serving.prepare(launch))
+    let mut inputs: List[front_reload.Input] = list.new()
+    let serving = result.unwrap(front_serving.bind(arc.share(launch.plan), 0, launch, mut inputs))
+    let (
+        rate,
+        take ledger,
+    ) = result
+        .unwrap(front_rate.start(launch.plan.admission, front_plan.sockets(launch.plan), c, tasks))
+    let (take listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 256))
+    let (stop, stopped): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let server = task.spawn(
+        tasks,
+        bytes origin_budget,
+        Origin(
+            listener: take listener,
+            clock: c,
+            tasks: tasks,
+            cfg: take cfg,
+            plans: front_reload.fixed(take serving, launch.plan.digest),
+            rate: front_rate.share(rate),
+            stop: take stopped,
+        ),
+        serve_origin,
+    )
+    let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 30000))
+    let mut peers: List[Peer] = list.with_capacity(sockets)
+    for _ in 0u64 .. sockets {
+        let (take input, take output) = net.split(result.unwrap(host.connect(n, address, until)))
+        list.push(mut peers, Peer(input: take input, output: take output))
+    }
+    let raw = "HEAD /assets/registry.hdata HTTP/1.1\r\nHost: \(PUBLIC)\r\n\r\n"
+    let mut passed = 0u64
+    let mut limited = 0u64
+    let mut wire: Bytes = list.with_capacity(4096)
+    for round in 0u64 .. 8 {
+        for i in 0u64 .. sockets {
+            let sent = host.send_pair(mut peers[i].output, string.as_bytes(raw), b"", until)
+            assert(result.unwrap(sent) == string.byte_len(raw))
+        }
+        for i in 0u64 .. sockets {
+            list.clear(mut wire)
+            let mut head = std.http1.head()
+            while std.http1.response(wire, mut head) == Partial {
+                if result.unwrap(host.recv_bounded(mut peers[i].input, mut wire, 4096, until))
+                    == 0 {
+                    return Error("socket \(i) was closed in round \(round)")
+                }
+            }
+            match head.status {
+                200 => {
+                    passed += 1
+                },
+                429 => {
+                    limited += 1
+                },
+                other => return Error("socket \(i) got \(other) in round \(round)"),
+            }
+        }
+    }
+    assert(passed == 41)
+    assert(limited == sockets * 8 - 41)
+    let _ = take peers
     result.unwrap(channel.send(stop, clock.deadline_after_ms(host.mono_ns(c), 2000)))
     let _ = result.unwrap(task.join(take server))
     let _ = std.task.cancel_join(take ledger)

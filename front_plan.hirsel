@@ -81,6 +81,15 @@ pub type Plan: shareable + send {
     admission: front_v1.Admission,
 }
 
+/// The sockets all intakes may hold at once.
+pub fn sockets(plan: Plan) -> u64 noalloc {
+    let mut total = 0u64
+    for intake in plan.intakes {
+        total = int.saturating_add(total, intake.limits.sockets)
+    }
+    total
+}
+
 pub fn compile(input: Bytes) -> Result[Plan, std.data.Report] {
     let cfg = std.data.decode(front_v1.witness(), input, limits())?
     Ok(build(cfg, sha256_hex(input)))

@@ -52,6 +52,19 @@ pkg_v1.Package(
                 ),
             ),
             (
+                "hirsel.ai/front@1/laws/full_intake_is_refused_only_by_rate",
+                TestRun(
+                    root_limit: Some(536870912),
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                        ReadOnlyDir("fixtures"),
+                    ])),
+                ),
+            ),
+            (
                 "hirsel.ai/front@1/service_laws/exhausted_accept_keeps_taking_wakes",
                 TestRun(grant_change: Some(ReplaceAll([Clock, Tasks]))),
             ),

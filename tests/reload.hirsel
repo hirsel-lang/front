@@ -184,7 +184,10 @@ fn debt_outlives_generation_and_bucket_resize(
     let after = config(files, "next.hirsel.ai")
     let second = store(state, after)
     let compiled = result.unwrap(front_plan.compile(before))
-    let (rate, take worker) = result.unwrap(front_rate.start(compiled.admission, c, tasks))
+    let (
+        rate,
+        take worker,
+    ) = result.unwrap(front_rate.start(compiled.admission, front_plan.sockets(compiled), c, tasks))
     let mut coordinator = result.unwrap(front_reload.open(state, before, kept, stage))
     let source = V4(192, 0, 2, 1)
     let other = V4(192, 0, 2, 2)

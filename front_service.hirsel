@@ -146,7 +146,10 @@ fn serve(
     ) -> Result[front_reload.Staged[front_serving.Serving], front_reload.ReloadError] waits {
         front_serving.stage(take proposed, launch)
     }
-    let (rate, take ledger) = front_rate.start(baseline.admission, c, tasks)?
+    let (
+        rate,
+        take ledger,
+    ) = front_rate.start(baseline.admission, front_plan.sockets(baseline), c, tasks)?
     let origin = front_serving.bind_origin(n, baseline.intakes[0])?
     let readiness = front_serving.bind_readiness(n, baseline.intakes[1])?
     let control = host.listen_unix(n, "control", "reload.sock", 1)

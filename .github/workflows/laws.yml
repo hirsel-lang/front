@@ -40,6 +40,7 @@ jobs:
         hirsel.ai/front@1/framing_laws/upstream_failures_after_the_head_cut_the_reply
         hirsel.ai/front@1/framing_laws/upstream_failures_before_the_head_are_gateway_errors
         hirsel.ai/front@1/laws/digest_keeps_leading_zero_bytes
+        hirsel.ai/front@1/laws/full_intake_is_refused_only_by_rate
         hirsel.ai/front@1/laws/intake_relay_clocks
         hirsel.ai/front@1/laws/registry_compiler_rejects_bad_policy
         hirsel.ai/front@1/laws/registry_connector_identity
@@ -51,4 +52,4 @@ jobs:
         hirsel.ai/front@1/reload_laws/recovery_refuses_corrupt_receipt_and_revoked_active
         hirsel.ai/front@1/reload_laws/stale_record_starts_a_new_lineage
         hirsel.ai/front@1/service_laws/exhausted_accept_keeps_taking_wakes
-      floors: '{". --grant Clock --grant Tasks --grant Fs --grant Net": 25}'
+      floors: '{". --grant Clock --grant Tasks --grant Fs --grant Net": 26}'
