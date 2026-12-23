@@ -291,45 +291,34 @@ fn handle(
             } else {
                 None
             }
-            let outcome = reply(req, mut out, state, index)?
-            hold_outcome_credit(take outcome, take credit)
+            let mut answered = reply(req, mut out, state, index)
+            if let Ok(mut outcome) = answered {
+                hold_outcome_credit(mut outcome, take credit)?
+            }
+            take answered
         },
     }
 }
 
 pub fn hold_outcome_credit(
-    take outcome: std.http.Outcome,
+    mut outcome: std.http.Outcome,
     take credit: Option[std.http.SendCredit],
-) -> Result[std.http.Outcome, std.http.HandlerError] {
+) -> Result[(), std.http.HandlerError] {
     let Some(take held) = take credit else {
-        return Ok(take outcome)
+        return Ok(())
     }
-    match take outcome {
-        Reply(take response) => {
-            let mut answered = take response
-            match std.http.hold_send_credit(mut answered, take held) {
-                Ok(()) => Ok(Reply(take answered)),
-                Error(take rejected) => {
-                    let _ = take rejected
-                    std.http.empty_reply(503, true)
-                },
-            }
-        },
-        Stream(take spec) => {
-            let mut promoted = take spec
-            match std.stream.hold_send_credit(mut promoted, take held) {
-                Ok(()) => Ok(Stream(take promoted)),
-                Error(take rejected) => {
-                    let _ = take rejected
-                    std.http.empty_reply(503, true)
-                },
-            }
-        },
-        Upgrade(take spec) => {
+    let kept = match outcome {
+        Reply(mut response) => result.is_ok(std.http.hold_send_credit(mut response, take held)),
+        Stream(mut spec) => result.is_ok(std.stream.hold_send_credit(mut spec, take held)),
+        Upgrade(_) => {
             let _ = take held
-            Ok(Upgrade(take spec))
+            true
         },
     }
+    if !kept {
+        outcome = std.http.empty_reply(503, true)?
+    }
+    Ok(())
 }
 
 fn admitted(

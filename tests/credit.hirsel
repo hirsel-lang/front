@@ -241,7 +241,7 @@ fn credit_handler(
     let path = std.http.path(req)
     let code = selected.shared.status
     let room = std.stream.Bounds(event_max: 4096, producer_bytes: 32768, producer_steps: 8192)
-    let outcome: std.http.Outcome = if path == b"/probe" {
+    let mut outcome: std.http.Outcome = if path == b"/probe" {
         Reply(std.http.response(code, b"ok", true)?)
     } else if path == b"/measured" {
         let write: std.http.BodyWriter = fn(
@@ -296,7 +296,8 @@ fn credit_handler(
         }
         Reply(std.http.response_relayed(code, take up, 2000)?)
     }
-    front_serving.hold_outcome_credit(take outcome, take credit)
+    front_serving.hold_outcome_credit(mut outcome, take credit)?
+    Ok(take outcome)
 }
 
 fn make_plan(cap: u64, status: u16) -> Arc[CreditPlan] {
