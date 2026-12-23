@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the compiled Front through its private control socket.
 
-The Hirsel driver's front_hup_law.rs covers the
+Hirsel's tools/tests/front_gate.py covers the
 signal path: publication, stale/mismatched/invalid/moved refusals, unchanged
 records, drain of an admitted exchange, coalescing and listener identity. This
 script keeps only what that law does not check: `--check-config`, the asset

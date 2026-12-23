@@ -60,8 +60,8 @@ hirsel test . --all --frozen --package-store vendor --grant Clock --grant Tasks 
 python3 tests/native_reload.py "$(command -v hirsel)" "$(mktemp -d)/hirsel-front"
 ```
 
-The [Hirsel driver](https://github.com/hirsel-lang/hirsel/blob/main/crates/hirsel-core-driver/src/host/front_hup_law.rs)
-also tests the compiled service under SIGHUP.
+Hirsel's own CI tests a pinned revision of the compiled service under SIGHUP, in
+[`tools/tests/front_gate.py`](https://github.com/hirsel-lang/hirsel/blob/main/tools/tests/front_gate.py).
 
 ## Build
 
