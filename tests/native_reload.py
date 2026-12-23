@@ -129,7 +129,8 @@ def settings(port, upstream, path="one.txt", cap=1, endpoint="old", ready_body_m
             deadline_ms: Some(5000))),
         ("text", Route(table: "public", paths: [Exact("/text/large"), Exact("/text/small"),
             Exact("/text/ceiling"), Exact("/text/over")],
-            action: Proxy(upstream: "old", failure: Gateway), transform: Some("text-gzip"))),
+            action: Proxy(upstream: "old", failure: Gateway), transform: Some("text-gzip"),
+            secrecy: Some(SecretFree))),
     ],
 )
 '''.encode()
