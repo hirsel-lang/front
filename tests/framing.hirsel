@@ -572,17 +572,7 @@ fn slow_and_large_uploads_arrive_exactly(
 }
 
 fn hex(n: u64) -> String {
-    let digits = "0123456789abcdef"
-    let mut out = string.new()
-    let mut shift = 16u64
-    while shift > 0 {
-        shift -= 4
-        let d = n >> shift & 15
-        if d != 0 || string.byte_len(out) > 0 || shift == 0 {
-            string.push(mut out, string.slice(digits, d, d + 1))
-        }
-    }
-    take out
+    "\(n:x)"
 }
 
 fn trickle(b: Bench, raw: Bytes) -> Bytes waits {

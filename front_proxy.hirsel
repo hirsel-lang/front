@@ -98,7 +98,7 @@ pub fn relay(
             Upstream(error),
         ) => return Ok(Reply(outage(failure, std.http_client.gateway_status(error), true)?)),
     }
-    finish(req, body, endpoint.tasks, take upstream, route, plan.cache, failure, bounds)
+    finish(req, body, take upstream, route, plan.cache, failure, bounds)
 }
 
 fn exchange(
@@ -159,7 +159,6 @@ fn exchange(
 fn finish(
     req: std.http.Request,
     body: std.http.Responder,
-    tasks: Tasks,
     take connected: std.http_client.Connection,
     route: front_plan.Route,
     cache: front_v1.CachePolicy,
@@ -199,7 +198,7 @@ fn finish(
             return Ok(Reply(take response))
         }
         if let Some((_, gzip)) = route.gzip {
-            return compress(body, tasks, take upstream, origin, fields, n, gzip, failure, bounds)
+            return compress(body, take upstream, origin, fields, n, gzip, failure, bounds)
         }
     }
     relay_reply(take upstream, status, coded_fields(coding, origin.facts, fields), bounds)
@@ -401,7 +400,6 @@ fn compressible(value: Bytes, prefixes: List[String]) -> bool {
 // Accept-Encoding, with the origin's validators.
 fn compress(
     body: std.http.Responder,
-    tasks: Tasks,
     take upstream: std.http_client.Connection,
     origin: Origin,
     fields: List[(Bytes, Bytes)],
@@ -417,7 +415,7 @@ fn compress(
     let Some(level) = std.flate.checked_level(value) else {
         return std.http.empty_reply(500, true)
     }
-    let Some(take permit) = std.http.read_slot(body, tasks) else {
+    let Some(take permit) = std.http.read_slot(body) else {
         return relay_reply(
             take upstream,
             origin.status,

@@ -96,8 +96,7 @@ pub fn compile(input: Bytes) -> Result[Plan, std.data.Report] {
 }
 
 pub fn sha256_hex(input: Bytes) -> String {
-    let sum = std.sha256.hash(input)
-    "\(sum:x)"
+    std.sha256.hex(input)
 }
 
 type Shape: codec {
