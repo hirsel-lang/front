@@ -63,6 +63,12 @@ python3 tests/native_reload.py "$(command -v hirsel)" "$(mktemp -d)/hirsel-front
 Hirsel's own CI tests a pinned revision of the compiled service under SIGHUP, in
 [`tools/tests/front_gate.py`](https://github.com/hirsel-lang/hirsel/blob/main/tools/tests/front_gate.py).
 
+## Benchmark
+
+The [edge benchmark](bench/README.md) compares Front, nginx, Caddy and Pingora
+on the same HTTP/1.1 origin, then measures idle TLS and live policy changes.
+The Hirsel driver checks response parity and writes a JSON comparison.
+
 ## Build
 
 Build the direct entry with the grants it seals. `reload_wake` must be a Stdin
