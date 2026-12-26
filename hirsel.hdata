@@ -210,6 +210,17 @@ pkg_v1.Package(
                 ),
             ),
             (
+                "hirsel.ai/front@1/framing_laws/pooled_cache_policy_follows_each_response",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
                 "hirsel.ai/front@1/framing_laws/pool_retires_surplus_cancelled_and_old_leases",
                 TestRun(
                     grant_change: Some(ReplaceAll([

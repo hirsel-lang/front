@@ -28,7 +28,7 @@ Front shares idle HTTP/1.1 connections across requests for the same upstream nam
 
 The pool handles bodyless GET, HEAD and OPTIONS requests. Other requests use fresh sockets. A connection is eligible for reuse only after a complete upload, an exact fixed-length or terminated chunked response and a successful downstream write. It checks for buffered surplus, pending data and peer closure. A stale connection can trigger one fresh dial for a bodyless GET, HEAD or OPTIONS before any response byte arrives. Front never replays an upload.
 
-Responses that need the longer relay lifetime, responses delimited by close, HEAD responses and gzip transforms retain the one-exchange relay or transform path. A fixed response up to 8 KiB that arrives in one read can be sent together with its head. Other pooled replies stream through a single buffer of up to 32 KiB.
+Responses that need the longer relay lifetime, responses delimited by close, HEAD responses and gzip transforms retain the one-exchange relay or transform path. The pooled writer sends the response head together with any fixed-length payload already in the upstream receive window. It decodes later blocks in that same 32 KiB window and waits for each downstream write before refilling it. The pool checks the protocol boundary at completion and attempts one nonblocking receive on checkout to reject delayed bytes or EOF.
 
 ## Static file updates
 
@@ -79,7 +79,7 @@ Hirsel's own CI tests a pinned revision of the compiled service under SIGHUP, in
 
 The [edge benchmark](bench/README.md) compares Front, nginx, Caddy and Pingora
 on the same HTTP/1.1 origin, then measures idle TLS and live policy changes.
-The Hirsel driver checks response parity and writes a JSON comparison.
+The Hirsel driver checks response parity and writes a JSON comparison. See the [paired relay measurements](bench/batch2.md).
 
 ## Build
 

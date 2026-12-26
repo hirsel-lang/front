@@ -16,6 +16,14 @@ fn forward(take reader: ReadHalf, take writer: WriteHalf, c: Clock) waits {
     }
 }
 
+fn negotiate(
+    take socket: Socket,
+    take tls_server: std.https.Server,
+    until: Until,
+) -> Result[(ReadHalf, WriteHalf), NetError] waits {
+    std.https.handshake(take socket, tls_server, until)
+}
+
 fn bridge(
     take socket: Socket,
     take tls_server: std.https.Server,
@@ -23,21 +31,24 @@ fn bridge(
     c: Clock,
     t: Tasks,
 ) waits {
-    let Ok(
-        (take input, take output),
-    ) = std.https.handshake(take socket, tls_server, At(c, due(c))) else {
+    let handshake = task.spawn(
+        t,
+        bytes 262144,
+        take socket,
+        take tls_server,
+        At(c, due(c)),
+        negotiate,
+    )
+    let Ok(Ok((take input, take output))) = task.join(take handshake) else {
         return
     }
     let mut r = take input
+    let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 300000))
+    if let Error(_) = host.recv_ready(mut r, until) {
+        return
+    }
     let mut first: Bytes = list.with_capacity(8192)
-    let Ok(
-        got,
-    ) = host.recv_bounded(
-        mut r,
-        mut first,
-        8192,
-        At(c, clock.deadline_after_ms(host.mono_ns(c), 300000)),
-    ) else {
+    let Ok(got) = host.recv_bounded(mut r, mut first, 8192, until) else {
         return
     }
     if got == 0 {

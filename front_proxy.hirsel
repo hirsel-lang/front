@@ -6,6 +6,14 @@ pub type Endpoint: shareable + send {
     net: Net,
     clock: Clock,
     tasks: Tasks,
+    no_store: std.http.ReadyFields,
+    no_transform: std.http.ReadyFields,
+}
+
+pub fn cache_headers(no_transform: bool) -> std.http.ReadyFields {
+    let mut fields: List[(Bytes, Bytes)] = list.with_capacity(2)
+    push_no_store(mut fields, no_transform)
+    result.unwrap(std.http.ready_fields(fields))
 }
 
 pub fn endpoints(
@@ -46,6 +54,8 @@ pub fn endpoints(
                 net: narrowed,
                 clock: c,
                 tasks: tasks,
+                no_store: cache_headers(false),
+                no_transform: cache_headers(true),
             ),
         )
     }
@@ -97,6 +107,7 @@ pub fn relay(
         || method == string.as_bytes("OPTIONS")
     let empty = std.http.request_framing(req) == Empty
         || std.http.request_framing(req) == ContentLength(0)
+    let has_connection = option.is_some(std.http.field(req, string.as_bytes("connection")))
     let bounds = RelayLimits(
         response_max: option.unwrap_or(route.response_body_max, 18446744073709551615u64),
         idle_ms: option.unwrap_or(limits.proxy_idle_ms, DEFAULT_PROXY_IDLE_MS),
@@ -108,9 +119,9 @@ pub fn relay(
         poolable: safe
             && empty
             && route.deadline_ms <= limits.handler_ms
-            && !nominated(req, string.as_bytes("close")),
+            && (!has_connection || !nominated(req, string.as_bytes("close"))),
     )
-    let (take fields, take asked) = outgoing_headers(req, plan, index)
+    let (take fields, take asked) = outgoing_headers(req, plan, index, has_connection)
     let upstream = match exchange(req, mut body, take fields, endpoint, bounds, pool) {
         Ok(take connection) => take connection,
         Error(Incoming(error)) => return std.http.empty_reply(error.status, true),
@@ -119,7 +130,7 @@ pub fn relay(
             Upstream(error),
         ) => return Ok(Reply(outage(failure, std.http_client.gateway_status(error), true)?)),
     }
-    finish(asked, body, take upstream, route, plan.cache, failure, bounds, pool)
+    finish(asked, body, take upstream, route, plan.cache, failure, bounds, pool, endpoint)
 }
 
 fn nominated(req: std.http.Request, name: Bytes) -> bool noalloc {
@@ -137,13 +148,13 @@ fn outgoing_headers(
     req: std.http.Request,
     plan: front_plan.Plan,
     index: u64,
+    has_connection: bool,
 ) -> (List[std.http_client.Header], Exchange) {
     let route = view plan.routes[index]
     let method = std.http.method(req)
     let mut coding = std.http1.dynamic_request()
     let mut headers: List[std.http_client.Header] = list.new()
     let mut i = 0u64
-    let has_connection = option.is_some(std.http.field(req, string.as_bytes("connection")))
     while let Some((name, value)) = std.http.header_at(req, i) {
         i += 1
         if option.is_some(route.gzip) {
@@ -167,11 +178,13 @@ fn outgoing_headers(
     let asked = Exchange(
         head: method == string.as_bytes("HEAD"),
         cacheable: method == string.as_bytes("GET") || method == string.as_bytes("HEAD"),
-        private: private_request(req, plan.cache),
-        path: if list.len(plan.cache.overrides) == 0 {
-            list.new()
-        } else {
-            std.http.copy_bytes(std.http.path(req))
+        private: match route.cache {
+            NoStore => false,
+            _ => private_request(req, plan.cache),
+        },
+        path: match route.cache {
+            Relay if list.len(plan.cache.overrides) != 0 => std.http.copy_bytes(std.http.path(req)),
+            _ => list.new(),
         },
         coding: take coding,
     )
@@ -219,24 +232,23 @@ fn exchange(
                     ?=> Upstream
             },
         }
-        std.http_client.set_silence(mut upstream.conn, None)
-        if let Error(error) = std.http_client.start(mut upstream.conn, outgoing, deadline) {
-            if reused && stale(error, upstream.conn) {
+        if let Error(error) = std.http_client.start(mut upstream, outgoing, deadline) {
+            if reused && stale(error, upstream) {
                 continue
             }
             return Error(Upstream(error))
         }
         if let Some(inline) = std.http.inline_body(req) {
             if list.len(inline) > 0 {
-                std.http_client.write(mut upstream.conn, inline) ?=> Upstream
+                std.http_client.write(mut upstream, inline) ?=> Upstream
             }
         } else {
             match std.http.request_framing(req) {
                 Empty | ContentLength(0) => {},
-                _ => return Ok(front_pool.upstream(
+                _ => return Ok(box.new(
                     std.http.relay_upload(
                         mut body,
-                        front_pool.detach(take upstream),
+                        box.unbox(take upstream),
                         endpoint.tasks,
                         list.with_capacity(BLOCK_BYTES),
                         bounds.response_max,
@@ -244,10 +256,8 @@ fn exchange(
                 )),
             }
         }
-        if let Error(
-            error,
-        ) = std.http_client.finish_request(mut upstream.conn, bounds.response_max) {
-            if reused && stale(error, upstream.conn) {
+        if let Error(error) = std.http_client.finish_request(mut upstream, bounds.response_max) {
+            if reused && stale(error, upstream) {
                 continue
             }
             return Error(Upstream(error))
@@ -265,9 +275,10 @@ fn finish(
     failure: front_v1.Failure,
     bounds: RelayLimits,
     pool: front_pool.Session,
+    endpoint: Endpoint,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let mut upstream = take connected
-    let (status, advertised) = response_head(upstream.conn)
+    let (status, advertised) = response_head(upstream)
     if let Unavailable(finals, ..) = failure {
         for substitute in finals {
             if status == substitute {
@@ -275,7 +286,7 @@ fn finish(
             }
         }
     }
-    let frame = match std.http_client.limit_response(mut upstream.conn, bounds.response_max) {
+    let frame = match std.http_client.limit_response(mut upstream, bounds.response_max) {
         Ok(framing) => framing,
         Error(
             error,
@@ -289,9 +300,18 @@ fn finish(
             None
         },
     }
-    let origin = origin(upstream.conn, length)
+    let origin = origin(upstream, length)
     let facts = origin.facts
-    let (coding, fields) = reply(asked, take origin, route.cache, cache, route.gzip, route.secrecy)
+    let prepared = match route.cache {
+        NoStore => option.is_none(route.gzip),
+        _ => false,
+    }
+    let (coding, fields) = if prepared {
+        let Origin(fields: take fields, ..) = take origin
+        (std.http1.Pass, strip_cache(take fields))
+    } else {
+        reply(asked, take origin, route.cache, cache, route.gzip, route.secrecy)
+    }
     if let (Encode(_), Some(n)) = (coding, length) {
         if asked.head {
             let mut response = std.http.response_unmeasured(status, no_body)?
@@ -301,7 +321,7 @@ fn finish(
         if let Some((_, gzip)) = route.gzip {
             return compress(
                 body,
-                front_pool.detach(take upstream),
+                box.unbox(take upstream),
                 status,
                 facts,
                 fields,
@@ -317,40 +337,31 @@ fn finish(
     } else {
         coded_fields(coding, facts, fields)
     }
-    if !bounds.poolable
-        || !std.http_client.keeps_alive(upstream.conn)
-        || asked.head
-        || frame == Empty {
-        return relay_reply(front_pool.detach(take upstream), status, sent, bounds)
+    let mut response = if bounds.poolable
+        && std.http_client.keeps_alive(upstream)
+        && !asked.head
+        && frame != Empty {
+        std.http.response_pooled(
+            status,
+            take upstream,
+            bounds.idle_ms,
+            front_pool.recycle(pool, bounds.key, bounds.until),
+        )?
+    } else {
+        std.http.response_relayed(status, box.unbox(take upstream), bounds.idle_ms)?
     }
-    std.http_client.set_silence(
-        mut upstream.conn,
-        Some(int.saturating_mul(bounds.idle_ms, 1000000u64)),
-    )
-    let mut prefix: Bytes = list.new()
-    if let ContentLength(n) = frame {
-        if n <= BLOCK_BYTES {
-            if n > 0 {
-                prefix = list.with_capacity(n)
-                if let Error(error) = std.http_client.read(mut upstream.conn, mut prefix) {
-                    return Ok(Reply(outage(failure, std.http_client.gateway_status(error), true)?))
-                }
-            }
-            if list.len(prefix) == n && std.http_client.end_empty(mut upstream.conn) {
-                let mut response = std.http.response(status, take prefix, false)?
-                headers(mut response, sent)?
-                front_pool.drained(pool, bounds.key, take upstream, bounds.until)
-                return Ok(Reply(take response))
-            }
-        }
-    }
-    let writer = front_pool.writer(pool, bounds.key, take upstream, bounds.until, take prefix)?
-    let mut response = match frame {
-        ContentLength(n) => std.http.response_measured(status, n, take writer)?,
-        Chunked => std.http.response_unmeasured(status, take writer)?,
-        _ => return Error(InvalidRelay),
-    }
+    std.http.limit_relay(mut response, bounds.until)?
     headers(mut response, sent)?
+    if prepared {
+        std.http.header_ready(
+            mut response,
+            if facts.no_transform {
+                endpoint.no_transform
+            } else {
+                endpoint.no_store
+            },
+        )?
+    }
     Ok(Reply(take response))
 }
 
@@ -414,7 +425,7 @@ pub type Origin {
 
 fn origin(upstream: std.http_client.Connection, length: Option[u64]) -> Origin {
     let head = std.http_client.head(upstream)
-    let mut fields: List[(Bytes, Bytes)] = list.new()
+    let mut fields: List[(Bytes, Bytes)] = list.with_capacity(std.http_client.field_count(head) + 2)
     std.http_client.relay_fields(upstream, mut fields)
     Origin(
         status: std.http_client.status(head),
@@ -658,11 +669,17 @@ fn cache_fields(
     cache: front_v1.CachePolicy,
 ) -> List[(Bytes, Bytes)] {
     let status = origin.status
-    let blocked = asked.private
-        || private_fields(origin.fields, cache)
-        || !asked.cacheable
-        || (status != 200 && status != 206 && status != 304)
-    let override = override_value(asked.path, origin.fields, cache)
+    let blocked = match policy {
+        NoStore => true,
+        _ => asked.private
+            || !asked.cacheable
+            || (status != 200 && status != 206 && status != 304)
+            || private_fields(origin.fields, cache),
+    }
+    let override = match policy {
+        Relay if !blocked => override_value(asked.path, origin.fields, cache),
+        _ => None,
+    }
     let keep = !blocked
         && match policy {
             Relay => origin.facts.private || option.is_none(override),
@@ -675,18 +692,7 @@ fn cache_fields(
     if keep {
         return take fields
     }
-    let mut out = take fields
-    let mut kept = 0u64
-    for i in 0u64 .. list.len(out) {
-        let (name, _) = view out[i]
-        if !cache_field(name) {
-            if kept != i {
-                list.swap(mut out, kept, i)
-            }
-            kept += 1
-        }
-    }
-    list.truncate(mut out, kept)
+    let mut out = strip_cache(take fields)
     if blocked {
         push_no_store(mut out, carry)
         return take out
@@ -700,6 +706,22 @@ fn cache_fields(
         },
         AssetValidators => {},
     }
+    take out
+}
+
+fn strip_cache(take fields: List[(Bytes, Bytes)]) -> List[(Bytes, Bytes)] {
+    let mut out = take fields
+    let mut kept = 0u64
+    for i in 0u64 .. list.len(out) {
+        let (name, _) = view out[i]
+        if !cache_field(name) {
+            if kept != i {
+                list.swap(mut out, kept, i)
+            }
+            kept += 1
+        }
+    }
+    list.truncate(mut out, kept)
     take out
 }
 

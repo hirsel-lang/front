@@ -175,6 +175,12 @@ fn registry_connector_identity(files: Dir) -> Result[(), String] waits {
     let home = route(plan, 0, b"GET", b"/")
     for field in [
         "CF-Connecting-IP",
+        "Cf-Connecting-IPv6",
+        "Client-IP",
+        "True-Client-IP",
+        "x-cluster-client-IP",
+        "X-Client-Ip",
+        "X-Original-Forwarded-For",
         "Forwarded",
         "X-Forwarded-Port",
         "x-forwarded-extra",

@@ -7,19 +7,7 @@ pub type Key: key + send {
     slot: u64,
 }
 
-pub type Upstream: send {
-    conn: Box[std.http_client.Connection],
-    scratch: Bytes,
-}
-
-pub fn upstream(take conn: std.http_client.Connection) -> Upstream {
-    Upstream(conn: box.new(take conn), scratch: list.new())
-}
-
-pub fn detach(take lease: Upstream) -> std.http_client.Connection {
-    let Upstream(conn: take conn, ..) = take lease
-    box.unbox(take conn)
-}
+pub type Upstream = Box[std.http_client.Connection]
 
 type Dial: send {
     network: Net,
@@ -29,12 +17,10 @@ type Dial: send {
     deliver: Sender[Result[Upstream, std.http_client.Error]],
 }
 
-const DIAL_BYTES: u64 = std.http1.HEAD_MAX
-    + 2 * std.http_client.HEAD_BYTES
+const DIAL_BYTES: u64 = 2 * std.http1.HEAD_MAX
+    + std.http_client.HEAD_BYTES
     + bytes[std.http_client.Connection]
     + 256
-
-const RELAY_BYTES: u64 = 32768
 
 type Idle: send {
     key: Key,
@@ -46,7 +32,6 @@ type Message: send =
     Borrow(Key, Sender[Option[Upstream]])
     | Open(Dial)
     | Return(Idle)
-    | Relay(Idle, Receiver[Bytes], Sender[Bytes], Sender[Idle])
     | Publish(u64, Sender[()])
 
 pub opaque type Handle: send {
@@ -54,21 +39,29 @@ pub opaque type Handle: send {
     clock: Clock,
 }
 
-type Pending: send = Ready(Idle) | Reading(Receiver[Idle])
-
 pub opaque type Session: send {
     owner: Handle,
-    finished: Sender[Pending],
-    pending: Receiver[Pending],
+    register: Sender[(Key, u64)],
+    pending: Receiver[(Key, u64)],
+    finish: Sender[Upstream],
+    returned: Receiver[Upstream],
 }
 
 pub fn session_bytes() -> u64 noalloc {
-    option.unwrap(charge.channel(bytes[Pending], 1))
+    option.unwrap(charge.channel(bytes[(Key, u64)], 1))
+        + option.unwrap(charge.channel(bytes[Upstream], 1))
 }
 
 pub fn session(owner: Handle) -> Session {
-    let (finished, pending): (Sender[Pending], Receiver[Pending]) = channel.new(1)
-    Session(owner: share(owner), finished: take finished, pending: take pending)
+    let (register, pending): (Sender[(Key, u64)], Receiver[(Key, u64)]) = channel.new(1)
+    let (finish, returned): (Sender[Upstream], Receiver[Upstream]) = channel.new(1)
+    Session(
+        owner: share(owner),
+        register: take register,
+        pending: take pending,
+        finish: take finish,
+        returned: take returned,
+    )
 }
 
 pub fn share(owner: Handle) -> Handle noalloc {
@@ -77,9 +70,8 @@ pub fn share(owner: Handle) -> Handle noalloc {
 
 fn funding(limit: u64, sockets: u64) -> Option[u64] noalloc {
     let list_bytes = charge.seq(bytes[Idle], limit)?
-    let per_socket = DIAL_BYTES + RELAY_BYTES
-    let live = int.checked_mul(sockets, charge.task(bytes[()], per_socket)?)?
-    let tasks = int.checked_add(live, int.checked_mul(limit, per_socket)?)?
+    let live = int.checked_mul(sockets, charge.task(bytes[()], DIAL_BYTES)?)?
+    let tasks = int.checked_add(live, int.checked_mul(limit, DIAL_BYTES)?)?
     int.checked_add(list_bytes, int.checked_add(tasks, charge.task_set(sockets)?)?)
 }
 
@@ -160,28 +152,6 @@ fn run(
                     }
                 }
             },
-            Ok(Relay(take item, take buffers, take blocks, take finished)) => {
-                while let Some(_) = task.try_next(mut workers) {}
-                if task.len(workers) < sockets {
-                    let mut lease = take item
-                    if list.capacity(lease.socket.scratch) == 0 {
-                        lease.socket.scratch = list.with_capacity(RELAY_BYTES)
-                    }
-                    if let Ok(
-                        take child,
-                    ) = task.try_spawn(
-                        tasks,
-                        bytes 0u64,
-                        take lease,
-                        take buffers,
-                        take blocks,
-                        take finished,
-                        read_body,
-                    ) {
-                        let _ = task.add(mut workers, take child)
-                    }
-                }
-            },
             Ok(Return(take item)) => {
                 if item.key.epoch != epoch || list.len(idle) >= limit || item.expiry <= now {
                     continue
@@ -203,14 +173,14 @@ fn run(
 }
 
 fn connect(c: Clock, take dial: Dial) waits {
-    let answer = match std.http_client.open(
+    let answer = match std.http_client.open_relay(
         dial.network,
         dial.address,
         dial.authority,
         c,
         dial.deadline,
     ) {
-        Ok(take conn) => Ok(upstream(take conn)),
+        Ok(take conn) => Ok(box.new(take conn)),
         Error(error) => Error(error),
     }
     let _ = channel.try_send(dial.deliver, take answer)
@@ -256,111 +226,31 @@ pub fn checkout(s: Session, key: Key, deadline: u64) -> Option[Upstream] waits {
         return None
     }
     let mut lease = take socket
-    if !std.http_client.quiet(mut lease.conn) {
+    if !std.http_client.checkout_idle(mut lease) {
         return None
     }
     Some(take lease)
 }
 
 pub fn complete(s: Session, end: std.http.RequestEnd) waits {
-    let Ok(take pending) = channel.try_receive(s.pending) else {
+    if channel.depth(s.pending) == 0 {
         return
     }
-    let Completed = end else {
+    let (key, expiry) = result.unwrap(channel.try_receive(s.pending))
+    let Ok(take socket) = channel.try_receive(s.returned) else {
         return
     }
-    let item = match take pending {
-        Ready(take item) => take item,
-        Reading(take receipt) => match channel.try_receive(receipt) {
-            Ok(take item) => take item,
-            _ => return,
-        },
-    }
-    let Idle(key, socket: take socket, expiry) = take item
-    let mut lease = take socket
-    let now = host.mono_ns(s.owner.clock)
-    if now < expiry
-        && std.http_client.keeps_alive(lease.conn)
-        && std.http_client.drained(lease.conn)
-        && std.http_client.quiet(mut lease.conn) {
-        let entry = Idle(key, socket: take lease, expiry)
-        let _ = channel.try_send(s.owner.queue, Return(take entry))
-    }
-}
-
-pub fn drained(s: Session, key: Key, take conn: Upstream, deadline: u64) {
-    let item = Idle(key, socket: take conn, expiry: deadline)
-    let _ = channel.try_send(s.finished, Ready(take item))
-}
-
-fn read_body(
-    take item: Idle,
-    take buffers: Receiver[Bytes],
-    take blocks: Sender[Bytes],
-    take finished: Sender[Idle],
-) waits {
-    let mut item = take item
-    while let Ok(take buffer) = channel.receive(buffers) {
-        if list.capacity(buffer) != 0 {
-            item.socket.scratch = take buffer
-        }
-        list.clear(mut item.socket.scratch)
-        let Ok(n) = std.http_client.read(mut item.socket.conn, mut item.socket.scratch) else {
-            return
-        }
-        if n == 0 {
-            let _ = channel.try_send(finished, take item)
-            let _ = channel.try_send(blocks, list.new())
-            return
-        }
-        if let Error(_) = channel.send(blocks, replace(mut item.socket.scratch, list.new())) {
-            return
+    if let Completed = end {
+        if host.mono_ns(s.owner.clock) < expiry
+            && std.http_client.keeps_alive(socket)
+            && std.http_client.drained(socket) {
+            let item = Idle(key, socket: take socket, expiry)
+            let _ = channel.try_send(s.owner.queue, Return(take item))
         }
     }
 }
 
-pub fn writer(
-    s: Session,
-    key: Key,
-    take upstream: Upstream,
-    deadline: u64,
-    take prefix: Bytes,
-) -> Result[std.http.BodyWriter, std.http.HandlerError] waits {
-    let (lend, buffers): (Sender[Bytes], Receiver[Bytes]) = channel.new(1)
-    let (blocks, receive): (Sender[Bytes], Receiver[Bytes]) = channel.new(1)
-    let (finished, receipt): (Sender[Idle], Receiver[Idle]) = channel.new(1)
-    let item = Idle(key, socket: take upstream, expiry: deadline)
-    if let Error(_) = channel.try_send(s.finished, Reading(take receipt)) {
-        return Error(InvalidRelay)
-    }
-    if let Error(
-        _,
-    ) = channel.send(s.owner.queue, Relay(take item, take buffers, take blocks, take finished)) {
-        return Error(InvalidRelay)
-    }
-    let write: std.http.BodyWriter = fn(
-        mut _block: Bytes,
-        flush: scoped fn(Bytes) -> bool waits,
-    ) -> bool waits {
-        if list.len(prefix) != 0 && !flush(prefix) {
-            return false
-        }
-        let mut scratch: Bytes = list.new()
-        loop {
-            if let Error(_) = channel.send(lend, take scratch) {
-                return false
-            }
-            let Ok(take data) = channel.receive(receive) else {
-                return false
-            }
-            scratch = take data
-            if list.len(scratch) == 0 {
-                return true
-            }
-            if !flush(scratch) {
-                return false
-            }
-        }
-    }
-    Ok(take write)
+pub fn recycle(s: Session, key: Key, deadline: u64) -> std.http.RelayReturn {
+    result.unwrap(channel.try_send(s.register, (key, deadline)))
+    channel.sender(s.finish)
 }

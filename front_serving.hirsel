@@ -17,17 +17,21 @@ pub type Connection: send {
     pool: front_pool.Session,
     slot: Sender[front_rate.Lease],
     parked: Receiver[front_rate.Lease],
+    hold: Sender[front_rate.Lease],
+    active: Receiver[front_rate.Lease],
 }
 
 pub fn connection_bytes() -> Option[u64] noalloc {
+    let slots = int.checked_mul(2u64, charge.channel(bytes[front_rate.Lease], 1)?)?
     int.checked_add(
-        int.checked_add(charge.channel(bytes[front_rate.Lease], 1)?, front_rate.lease_bytes()?)?,
+        int.checked_add(slots, front_rate.lease_bytes()?)?,
         int.checked_add(int.checked_mul(bytes[Connection], 3)?, front_pool.session_bytes())?,
     )
 }
 
 fn connection(rate: front_rate.Handle, pool: front_pool.Handle) -> Connection {
     let (slot, parked): (Sender[front_rate.Lease], Receiver[front_rate.Lease]) = channel.new(1)
+    let (hold, active): (Sender[front_rate.Lease], Receiver[front_rate.Lease]) = channel.new(1)
     if let Some(take lease) = front_rate.unarmed(rate) {
         // try_send-drop-ok: fresh cap-1 slot; this is its only send
         let _ = channel.try_send(slot, take lease)
@@ -37,6 +41,8 @@ fn connection(rate: front_rate.Handle, pool: front_pool.Handle) -> Connection {
         pool: front_pool.session(pool),
         slot: take slot,
         parked: take parked,
+        hold: take hold,
+        active: take active,
     )
 }
 
@@ -45,15 +51,11 @@ fn request_done(own: Connection, end: std.http.RequestEnd) waits {
     if let Transferred = end {
         return
     }
-    let Ok(take parked) = channel.try_receive(own.parked) else {
+    if channel.depth(own.active) == 0 {
         return
     }
-    let mut lease = take parked
+    let mut lease = result.unwrap(channel.try_receive(own.active))
     front_rate.release(mut lease)
-    park(own, take lease)
-}
-
-fn park(own: Connection, take lease: front_rate.Lease) {
     match channel.try_send(own.slot, take lease) {
         Ok(()) => (),
         Error(_) => assert(false),
@@ -264,8 +266,15 @@ fn handle(
     selected: Handled,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let state = view selected.shared
-    let Some(take origin) = std.http.origin_target(req) else {
-        return Ok(Reply(std.http.response(400, list.new(), false)?))
+    let mut built = string.new()
+    let origin = if let Some(target) = std.http.origin_target_view(req) {
+        target
+    } else {
+        let Some(take target) = std.http.origin_target(req) else {
+            return Ok(Reply(std.http.response(400, list.new(), false)?))
+        }
+        built = take target
+        view built
     }
     let decided = bound steps front_plan.SELECT_STEPS {
         front_plan.select_row(
@@ -294,14 +303,12 @@ fn handle(
             Ok(Reply(take response))
         },
         Admit(index) => {
-            let credit = if let Some(rule) = view state.rules[index] {
-                let (decision, take granted) = admitted(req, selected.connection, rule)
-                if decision != Admit {
-                    return Ok(Reply(refusal(decision)?))
-                }
-                take granted
-            } else {
-                None
+            let Some(rule) = view state.rules[index] else {
+                return reply(req, mut out, state, index, selected.connection.pool)
+            }
+            let (decision, take credit) = admitted(req, selected.connection, rule)
+            if decision != Admit {
+                return Ok(Reply(refusal(decision)?))
             }
             let mut answered = reply(req, mut out, state, index, selected.connection.pool)
             if let Ok(mut outcome) = answered {
@@ -349,7 +356,7 @@ fn admitted(
     }
     let (decision, take credit) = front_rate.admit(own.rate, rule, ip, mut lease)
     if let Some(take back) = take lease {
-        park(own, take back)
+        result.unwrap(channel.try_send(own.hold, take back))
     }
     (decision, take credit)
 }

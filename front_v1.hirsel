@@ -175,23 +175,19 @@ pub fn reserved(name: String) -> bool noalloc {
         && std.http1.equal_ascii(list.slice(raw, 0, 12), string.as_bytes("x-forwarded-")) {
         return true
     }
-    for r in [
-        "forwarded",
-        "x-real-ip",
-        "x-client-ip",
-        "x-cluster-client-ip",
-        "client-ip",
-        "true-client-ip",
-        "cf-connecting-ip",
-        "cf-connecting-ipv6",
-        "fly-client-ip",
-        "x-original-forwarded-for",
-    ] {
-        if ascii_equal(name, r) {
-            return true
-        }
+    match list.len(raw) {
+        9 => ascii_equal(name, "forwarded")
+            || ascii_equal(name, "x-real-ip")
+            || ascii_equal(name, "client-ip"),
+        11 => ascii_equal(name, "x-client-ip"),
+        13 => ascii_equal(name, "fly-client-ip"),
+        14 => ascii_equal(name, "true-client-ip"),
+        16 => ascii_equal(name, "cf-connecting-ip"),
+        18 => ascii_equal(name, "cf-connecting-ipv6"),
+        19 => ascii_equal(name, "x-cluster-client-ip"),
+        24 => ascii_equal(name, "x-original-forwarded-for"),
+        _ => false,
     }
-    false
 }
 
 pub fn ascii_equal(a: String, b: String) -> bool noalloc {
