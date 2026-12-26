@@ -44,6 +44,11 @@ pub fn endpoints(
         )
         let narrowed = net.narrow(n, rules) ?=> |_| Binding("invalid upstream network grant")
         let slot = list.len(bound)
+        let (take no_store, take no_transform) = if slot == 0 {
+            (cache_headers(false), cache_headers(true))
+        } else {
+            (clone(bound[0].no_store), clone(bound[0].no_transform))
+        }
         list.push(
             mut bound,
             Endpoint(
@@ -54,8 +59,8 @@ pub fn endpoints(
                 net: narrowed,
                 clock: c,
                 tasks: tasks,
-                no_store: cache_headers(false),
-                no_transform: cache_headers(true),
+                no_store: take no_store,
+                no_transform: take no_transform,
             ),
         )
     }
@@ -67,9 +72,9 @@ pub fn find(
     endpoint: front_plan.Endpoint,
 ) -> Option[View[Endpoint]] in listeners noalloc {
     for bound in listeners {
-        if bound.name == endpoint.id
-            && bound.authority == endpoint.authority
-            && bound.port == endpoint.port {
+        if bound.port == endpoint.port
+            && bound.name == endpoint.id
+            && bound.authority == endpoint.authority {
             return Some(bound)
         }
     }
@@ -107,21 +112,18 @@ pub fn relay(
         || method == string.as_bytes("OPTIONS")
     let empty = std.http.request_framing(req) == Empty
         || std.http.request_framing(req) == ContentLength(0)
-    let has_connection = option.is_some(std.http.field(req, string.as_bytes("connection")))
+    let until = order.min(
+        std.http.relay_deadline(req),
+        clock.deadline_after_ms(host.mono_ns(endpoint.clock), route.deadline_ms),
+    )
+    let (take fields, take asked, closes) = outgoing_headers(req, plan, index)
     let bounds = RelayLimits(
         response_max: option.unwrap_or(route.response_body_max, 18446744073709551615u64),
         idle_ms: option.unwrap_or(limits.proxy_idle_ms, DEFAULT_PROXY_IDLE_MS),
-        until: order.min(
-            std.http.relay_deadline(req),
-            clock.deadline_after_ms(host.mono_ns(endpoint.clock), route.deadline_ms),
-        ),
+        until,
         key: front_pool.Key(epoch: plan.epoch, slot: endpoint.slot),
-        poolable: safe
-            && empty
-            && route.deadline_ms <= limits.handler_ms
-            && (!has_connection || !nominated(req, string.as_bytes("close"))),
+        poolable: safe && empty && route.deadline_ms <= limits.handler_ms && !closes,
     )
-    let (take fields, take asked) = outgoing_headers(req, plan, index, has_connection)
     let upstream = match exchange(req, mut body, take fields, endpoint, bounds, pool) {
         Ok(take connection) => take connection,
         Error(Incoming(error)) => return std.http.empty_reply(error.status, true),
@@ -133,13 +135,54 @@ pub fn relay(
     finish(asked, body, take upstream, route, plan.cache, failure, bounds, pool, endpoint)
 }
 
-fn nominated(req: std.http.Request, name: Bytes) -> bool noalloc {
-    let mut i = 0u64
-    while let Some(value) = std.http.field_at(req, string.as_bytes("connection"), i) {
-        if std.http1.contains(value, name) {
-            return true
+fn is_connection(name: Bytes) -> bool noalloc {
+    list.len(name) == 10 && std.http1.equal_ascii(name, string.as_bytes("connection"))
+}
+
+fn name_bit(size: u64, last: u8) -> u64 noalloc {
+    1u64 << ((size * 11 + int.widen(last | 32)) & 63)
+}
+
+type Nominations: plain {
+    filter: u64,
+    first: u64,
+    end: u64,
+}
+
+fn nominate(mut found: Nominations, index: u64, value: Bytes) noalloc {
+    if found.end == 0 {
+        found.first = index
+    }
+    found.end = index + 1
+    let mut size = 0u64
+    let mut last = 0u8
+    for b in value {
+        if b == 44 || b == 32 || b == 9 {
+            if size != 0 {
+                found.filter |= name_bit(size, last)
+            }
+            size = 0
+        } else {
+            size += 1
+            last = b
         }
-        i += 1
+    }
+    if size != 0 {
+        found.filter |= name_bit(size, last)
+    }
+}
+
+fn nominated(req: std.http.Request, found: Nominations, name: Bytes) -> bool noalloc {
+    let size = list.len(name)
+    if size == 0 || found.filter & name_bit(size, name[size - 1]) == 0 {
+        return false
+    }
+    for i in found.first .. found.end {
+        if let Some((field, value)) = std.http.header_at(req, i) {
+            if is_connection(field) && std.http1.contains(value, name) {
+                return true
+            }
+        }
     }
     false
 }
@@ -148,25 +191,38 @@ fn outgoing_headers(
     req: std.http.Request,
     plan: front_plan.Plan,
     index: u64,
-    has_connection: bool,
-) -> (List[std.http_client.Header], Exchange) {
+) -> (List[std.http_client.Header], Exchange, bool) {
     let route = view plan.routes[index]
     let method = std.http.method(req)
     let mut coding = std.http1.dynamic_request()
     let mut headers: List[std.http_client.Header] = list.new()
+    let mut credentialed = false
+    let mut nominations = Nominations(filter: 0, first: 0, end: 0)
+    let mut recheck = false
     let mut i = 0u64
     while let Some((name, value)) = std.http.header_at(req, i) {
         i += 1
         if option.is_some(route.gzip) {
             std.http1.dynamic_request_field(mut coding, name, value)
         }
-        if std.http_request.reserved(name)
-            || std.http_connection_fields.is_hop_by_hop(name)
-            || (has_connection && nominated(req, name))
+        if std.http_request.reserved(name) || std.http_connection_fields.is_hop_by_hop(name) {
+            if is_connection(name) {
+                nominate(mut nominations, i - 1, value)
+                recheck = recheck || list.len(headers) != 0
+            }
+            continue
+        }
+        credentialed = credentialed || is_credential(name)
+        if (nominations.end != 0 && nominated(req, nominations, name))
             || !front_plan.forwarded(plan, index, name) {
             continue
         }
         let text = option.unwrap(string.view_utf8(name))
+        match list.len(headers) {
+            0 => list.reserve(mut headers, 8),
+            8 => list.reserve(mut headers, 56),
+            _ => {},
+        }
         list.push(
             mut headers,
             std.http_client.Header(
@@ -175,12 +231,23 @@ fn outgoing_headers(
             ),
         )
     }
+    if recheck {
+        list.retain(
+            mut headers,
+            fn(header: std.http_client.Header) -> bool {
+                !nominated(req, nominations, string.as_bytes(header.name))
+            },
+        )
+    }
+    let closes = nominations.end != 0 && nominated(req, nominations, string.as_bytes("close"))
+    let get = method == string.as_bytes("GET")
+    let head = !get && method == string.as_bytes("HEAD")
     let asked = Exchange(
-        head: method == string.as_bytes("HEAD"),
-        cacheable: method == string.as_bytes("GET") || method == string.as_bytes("HEAD"),
+        head,
+        cacheable: get || head,
         private: match route.cache {
             NoStore => false,
-            _ => private_request(req, plan.cache),
+            _ => credentialed || configured_private(req, plan.cache),
         },
         path: match route.cache {
             Relay if list.len(plan.cache.overrides) != 0 => std.http.copy_bytes(std.http.path(req)),
@@ -188,7 +255,7 @@ fn outgoing_headers(
         },
         coding: take coding,
     )
-    (take headers, take asked)
+    (take headers, take asked, closes)
 }
 
 fn stale(error: std.http_client.Error, conn: std.http_client.Connection) -> bool noalloc {
@@ -608,6 +675,18 @@ pub fn private_request(req: std.http.Request, cache: front_v1.CachePolicy) -> bo
         || std.http.field(req, string.as_bytes("mcp-session-id")) != None {
         return true
     }
+    configured_private(req, cache)
+}
+
+fn is_credential(name: Bytes) -> bool noalloc {
+    match list.len(name) {
+        13 => std.http1.equal_ascii(name, string.as_bytes("authorization")),
+        14 => std.http1.equal_ascii(name, string.as_bytes("mcp-session-id")),
+        _ => false,
+    }
+}
+
+fn configured_private(req: std.http.Request, cache: front_v1.CachePolicy) -> bool {
     for name in cache.private_request_fields {
         if std.http.field(req, string.as_bytes(name)) != None {
             return true
@@ -733,9 +812,17 @@ fn directives(value: String, no_transform: bool) -> Bytes {
     take out
 }
 
+fn no_store_value(no_transform: bool) -> Bytes {
+    if no_transform {
+        b"no-store, no-transform"
+    } else {
+        b"no-store"
+    }
+}
+
 fn push_no_store(mut out: List[(Bytes, Bytes)], no_transform: bool) {
-    list.push(mut out, (b"Cache-Control", directives("no-store", no_transform)))
-    list.push(mut out, (b"CDN-Cache-Control", directives("no-store", no_transform)))
+    list.push(mut out, (b"Cache-Control", no_store_value(no_transform)))
+    list.push(mut out, (b"CDN-Cache-Control", no_store_value(no_transform)))
 }
 
 fn cache_field(name: Bytes) -> bool {
