@@ -147,3 +147,131 @@ fn admission_slots_follow_order_and_ownership(c: Clock, tasks: Tasks) -> Result[
     let _ = std.task.cancel_join(take owner)
     Ok(())
 }
+
+type Reference {
+    paid: Inline[u64, 24],
+    next_sweep: u64,
+    shared: u64,
+}
+
+fn scan(mut model: Reference, cap: u64, id: u64, rule: Rule, at: u64) -> Result[(), u64] noalloc {
+    if at >= model.next_sweep {
+        model.next_sweep = int.saturating_add(at, 1000000000)
+        for i in 0u64 .. 24 {
+            if model.paid[i] <= at {
+                model.paid[i] = 0
+            }
+        }
+    }
+    if model.paid[id] == 0 {
+        let mut live = 0u64
+        for due in model.paid {
+            if due != 0 {
+                live += 1
+            }
+        }
+        if live == cap {
+            return Error(rule.client.0)
+        }
+    }
+    let paid = reserve(model.paid[id], at, rule.client)?
+    if let Some(global) = rule.global {
+        model.shared = reserve(model.shared, at, global)?
+    }
+    model.paid[id] = paid
+    Ok(())
+}
+
+fn source(id: u64) -> Ip noalloc {
+    let last: u8 = int.narrow(id % 6)
+    if id % 12 < 6 {
+        V4(192, 0, 2, last)
+    } else {
+        V6(0, 0, 0, 0, 0, 0xffff, 0xc000, 512 + int.widen(last))
+    }
+}
+
+fn check_charge(
+    mut ledger: Ledger,
+    mut model: Reference,
+    id: u64,
+    at: u64,
+    interval: u64,
+    global: Option[(u64, u64)],
+) {
+    let rule = Rule(
+        zone: id / 12,
+        class_id: 0,
+        client: (interval, 2),
+        global,
+        active: None,
+        per_client: None,
+    )
+    let want = scan(mut model, ledger.clients_max, id, rule, at)
+    let got = result.unwrap(
+        bound bytes 0 {
+            charge_debt(mut ledger, rule, source(id), at)
+        },
+    )
+    assert(want == got && ledger.shared[0] == model.shared && ledger.next_sweep == model.next_sweep)
+    for i in 0u64 .. 24 {
+        let actual = match map.get(ledger.clients, debt_key(i / 12, source(i))) {
+            Some(slot) => ledger.expiries[slot].due,
+            None => 0u64,
+        }
+        assert(actual == model.paid[i])
+    }
+}
+
+@test
+fn expiry_matches_a_full_scan_under_renewal_and_reuse() -> Result[(), String] {
+    let mut launch = policy(1, 1)
+    let _ = map.update(
+        mut launch.classes,
+        "work",
+        fn(mut class: front_v1.Class) {
+            class.active = None
+            class.active_per_client = None
+        },
+    )
+    let caps: List[Option[u64]] = [None]
+    let intervals: Inline[u64, 6] = [1, 999999999, 1000000000, 1000000001, 64000000000, 65000000000]
+    for cap in [1u64, 3u64, 16u64] {
+        launch.clients_max = cap
+        let budget = result.unwrap(funding(launch))
+        let mut ledger = result.unwrap(
+            bound bytes budget {
+                new_ledger(cap, caps)
+            },
+        )
+        let mut model = Reference(paid: [0; 24], next_sweep: 0, shared: 0)
+        let mut at = 750000001u64
+        for id in 0u64 .. 24 {
+            check_charge(mut ledger, mut model, id, at, 1000000000, None)
+            if id % 2 == 0 {
+                check_charge(mut ledger, mut model, id, at, 1000000000, None)
+            }
+        }
+        at += 1000000000
+        check_charge(mut ledger, mut model, 23, at, 1, None)
+        let mut seed = 113u64
+        for step in 1u64 .. 4097 {
+            seed = seed * 48271 % 2147483647
+            let interval = intervals[seed / 24 % 6]
+            let global = if seed % 5 < 2 {
+                Some((500000000u64, 1u64))
+            } else {
+                None
+            }
+            at += if step % 127 == 0 {
+                130000000000u64
+            } else {
+                seed % 170000000
+            }
+            check_charge(mut ledger, mut model, seed % 24, at, interval, global)
+        }
+        check_charge(mut ledger, mut model, 0, int.U64_MAX - 1, 1, None)
+        check_charge(mut ledger, mut model, 1, int.U64_MAX, 1, None)
+    }
+    Ok(())
+}
