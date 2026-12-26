@@ -58,7 +58,7 @@ fn summary(plan: front_plan.Plan) -> String {
         let action = match route.action {
             Proxy(endpoint, ..) => "proxy \(endpoint.id) \(endpoint.authority):\(endpoint.port)",
             Refuse(status) => "refuse \(status)",
-            Assets(name, dir, mount) => "assets \(name) grant=\(dir) mount=\(mount)",
+            Assets(name, dir, mount, ..) => "assets \(name) grant=\(dir) mount=\(mount)",
             File(name, dir, path, ..) => "file \(name) grant=\(dir) path=\(path)",
             Sitemap(_) => "sitemap",
         }

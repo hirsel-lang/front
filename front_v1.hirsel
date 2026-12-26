@@ -131,6 +131,7 @@ pub type CachePolicy: shareable + send {
 pub type AssetMount {
     dir: String,
     mount: String,
+    replaced_only: Option[bool],
 }
 
 pub type SmallFile {

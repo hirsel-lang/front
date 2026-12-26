@@ -216,7 +216,7 @@ fn emit(h: Host, mode: String, take values: Results, load1: f64) -> Result[(), S
         measured_at_utc: take timestamp,
         measured_epoch: now / 1000,
         headline: take headline,
-        notes: "Server CPU \(h.cpu). \(traffic). Ratios are Front/peer. Front TLS includes a Hirsel connector. Peer pools 32, Front dials per exchange. zstd is identity fallback. Stock Caddy has no rate limiter.",
+        notes: "Server CPU \(h.cpu). \(traffic). Ratios are Front/peer. Front TLS includes a Hirsel connector. Upstream connection reuse depends on the server build. zstd is identity fallback. Stock Caddy has no rate limiter.",
         rows: take rows,
         samples: take values,
     )

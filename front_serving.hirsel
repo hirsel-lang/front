@@ -14,6 +14,7 @@ pub opaque type State: shareable + send {
 
 pub type Connection: send {
     rate: front_rate.Handle,
+    pool: front_pool.Session,
     slot: Sender[front_rate.Lease],
     parked: Receiver[front_rate.Lease],
 }
@@ -21,20 +22,26 @@ pub type Connection: send {
 pub fn connection_bytes() -> Option[u64] noalloc {
     int.checked_add(
         int.checked_add(charge.channel(bytes[front_rate.Lease], 1)?, front_rate.lease_bytes()?)?,
-        int.checked_mul(bytes[Connection], 3)?,
+        int.checked_add(int.checked_mul(bytes[Connection], 3)?, front_pool.session_bytes())?,
     )
 }
 
-fn connection(rate: front_rate.Handle) -> Connection {
+fn connection(rate: front_rate.Handle, pool: front_pool.Handle) -> Connection {
     let (slot, parked): (Sender[front_rate.Lease], Receiver[front_rate.Lease]) = channel.new(1)
     if let Some(take lease) = front_rate.unarmed(rate) {
         // try_send-drop-ok: fresh cap-1 slot; this is its only send
         let _ = channel.try_send(slot, take lease)
     }
-    Connection(rate: front_rate.share(rate), slot: take slot, parked: take parked)
+    Connection(
+        rate: front_rate.share(rate),
+        pool: front_pool.session(pool),
+        slot: take slot,
+        parked: take parked,
+    )
 }
 
 fn request_done(own: Connection, end: std.http.RequestEnd) waits {
+    front_pool.complete(own.pool, end)
     if let Transferred = end {
         return
     }
@@ -198,7 +205,7 @@ fn bind_action(
             }
             Text(arc.new(clone(raw)), string.from("application/xml"))
         },
-        Assets(dir, mount, ..) => {
+        Assets(dir, mount, replaced_only, ..) => {
             if dir != "registry-assets" || route.response_body_max != None {
                 return Error(Binding(
                     "asset route \(route.id) needs an authorized immutable root and no fixed response cap",
@@ -213,7 +220,12 @@ fn bind_action(
             let mut segments: List[String] = list.new()
             std.router.request_segments(mut segments, string.as_bytes(mount))
                 ?=> |_| Binding("invalid asset mount")
-            let manifest = assets.from_dir(launch.asset_files, take segments, InPlace)
+            let edits: std.http_writer.FileEdits = if replaced_only {
+                ReplacedOnly
+            } else {
+                InPlace
+            }
+            let manifest = assets.from_dir(launch.asset_files, take segments, edits)
                 ?=> |_| Binding("could not index the granted asset directory")
             StaticAssets(arc.new(take manifest))
         },
@@ -291,7 +303,7 @@ fn handle(
             } else {
                 None
             }
-            let mut answered = reply(req, mut out, state, index)
+            let mut answered = reply(req, mut out, state, index, selected.connection.pool)
             if let Ok(mut outcome) = answered {
                 hold_outcome_credit(mut outcome, take credit)?
             }
@@ -364,6 +376,7 @@ fn reply(
     mut out: std.http.Responder,
     state: State,
     index: u64,
+    pool: front_pool.Session,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
     let route = view state.plan.routes[index]
     let mut response = match state.actions[index] {
@@ -387,6 +400,7 @@ fn reply(
             index,
             endpoint,
             state.plan.intakes[state.intake].limits,
+            pool,
         ),
         OtherIntake => fail("route escaped its intake"),
     }
@@ -581,6 +595,7 @@ pub type Server: send {
     cfg: std.http.Config,
     plans: front_reload.Plans[Serving],
     rate: front_rate.Handle,
+    pool: front_pool.Handle,
     stop: Receiver[u64],
 }
 
@@ -623,6 +638,7 @@ pub fn run(take server: Server) -> Result[(), std.http.ServeError] waits {
         cfg: take cfg,
         plans: take plans,
         rate: take rate,
+        pool: take pool,
         stop: take stop,
     ) = take server
     let Some(context) = connection_bytes() else {
@@ -640,7 +656,7 @@ pub fn run(take server: Server) -> Result[(), std.http.ServeError] waits {
         state: serving_state,
         connection_bytes: context,
         make_connection: fn() -> Connection {
-            connection(rate)
+            connection(rate, pool)
         },
         request_done: Some(request_done),
         retire_connection: None,

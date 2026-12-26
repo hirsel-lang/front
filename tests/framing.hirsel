@@ -81,13 +81,19 @@ type Shared: shareable + send {
     limits: front_v1.Limits,
 }
 
+type Context: send {
+    shared: Arc[Shared],
+    pool: front_pool.Session,
+}
+
 fn proxied(
     req: std.http.Request,
     _region: Region,
     mut out: std.http.Responder,
-    state: Shared,
+    ctx: Context,
 ) -> Result[std.http.Outcome, std.http.HandlerError] waits {
-    front_proxy.relay(req, mut out, state.plan, 0, state.endpoint, state.limits)
+    let state = view ctx.shared
+    front_proxy.relay(req, mut out, state.plan, 0, state.endpoint, state.limits, ctx.pool)
 }
 
 fn limits() -> front_v1.Limits {
@@ -136,12 +142,13 @@ fn plan() -> front_plan.Plan {
         ),
     )
     front_plan.Plan(
+        epoch: 1,
         digest: string.new(),
         host: string.from("a"),
         intakes: list.new(),
         tables: list.new(),
         routes: take routes,
-        strip: list.new(),
+        strip: ["x-discard"],
         cache: front_v1.CachePolicy(
             private_request_fields: list.new(),
             private_upstream_fields: list.new(),
@@ -164,7 +171,7 @@ fn serve(take job: Server) waits {
     let (errors, _) = provide.stderr(bytes 0, None)
     let mut listeners: List[Listener] = list.with_capacity(1)
     list.push(mut listeners, take listener)
-    let mut routes: std.router.Builder[Shared] = std.router.builder()
+    let mut routes: std.router.Builder[Context] = std.router.builder()
     for method in ["GET", "HEAD", "POST"] {
         result.unwrap(std.router.add(mut routes, method, "/{path...}", std.router.raw(proxied)))
     }
@@ -179,17 +186,36 @@ fn serve(take job: Server) waits {
     cfg.handler_ms = limits.handler_ms
     cfg.handler_bytes = limits.handler_bytes
     cfg.reads_max = limits.sockets
+    let (pool, take owner) = result.unwrap(front_pool.start(clock, tasks, 1, limits.sockets, 1))
+    let shared = arc.new(take state)
     result
-        .unwrap(std.http.serve_with_stop(
-        Listeners(take listeners, None),
+        .unwrap(std.http.serve_with_connection_plan(
+        take listeners,
         clock,
         tasks,
         errors,
         take cfg,
         result.unwrap(std.router.build(take routes)),
-        take state,
-        take stop,
+        front_pool.session_bytes() + 3 * bytes[Context],
+        fn() -> std.http.ConnectionPlan[Context, ()] {
+            std.http.ConnectionPlan(
+                state: Context(shared: arc.share(shared), pool: front_pool.session(pool)),
+                retire: None,
+            )
+        },
+        fn(ctx: Context, end: std.http.RequestEnd) waits {
+            front_pool.complete(ctx.pool, end)
+        },
+        fn(_r: ()) -> bool {
+            false
+        },
+        fn(take _r: ()) {},
+        fn(_key: u64, _r: Option[()]) -> Option[std.upgrade.Session[()]] {
+            None
+        },
+        Some(take stop),
     ))
+    let _ = std.task.cancel_join(take owner)
 }
 
 type Bench {
@@ -217,6 +243,7 @@ fn front(n: Net, c: Clock, tasks: Tasks, up_address: Addr) -> (Task[()], Addr, S
             state: Shared(
                 plan: plan(),
                 endpoint: front_proxy.Endpoint(
+                    slot: 0,
                     name: string.from("up"),
                     authority: string.from("up.test"),
                     port: up_address.port,
@@ -897,5 +924,290 @@ fn concurrent_uploads_get_their_own_replies(
     result.unwrap(task.join(take server))
     let _ = std.task.cancel_join(take up_task)
     assert(answered == LOAD_CLIENTS * LOAD_REQUESTS)
+    Ok(())
+}
+
+fn through(mut input: ReadHalf, tail: Bytes, until: Until) -> Bytes waits {
+    let mut wire: Bytes = list.with_capacity(8192)
+    while !ends_with(wire, tail) {
+        let room = list.capacity(wire) - list.len(wire)
+        match host.recv_bounded(mut input, mut wire, room, until) {
+            Ok(n) if n != 0 => {},
+            _ => fail("incomplete exchange: \(text(wire))"),
+        }
+    }
+    take wire
+}
+
+fn closed(mut input: ReadHalf, until: Until) waits {
+    let mut wire: Bytes = list.with_capacity(128)
+    match host.recv_bounded(mut input, mut wire, 128, until) {
+        Ok(0) | Error(Reset) => {},
+        _ => fail("upstream still live or reused: \(text(wire))"),
+    }
+}
+
+@test
+fn reusable_only_between_complete_exchanges(
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 15000))
+    let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
+    let mut listener = take accepting
+    let (take server, address, take stop) = front(n, c, tasks, addr)
+    let (take reader, take writer) = net.split(result.unwrap(host.connect(n, address, until)))
+    let mut client = take reader
+    let mut output = take writer
+    let raw =
+        b"GET /pool HTTP/1.1\r\nHost: a\r\nX-Keep: first\r\nX-Hop: no\r\nX-Discard: no\r\nX-Forwarded-Host: no\r\nForwarded: no\r\nConnection: keep-alive\r\nConnection: Foo, x-HOP\r\nFoo: no\r\nX-Keep: second\r\n\r\n"
+    let expected =
+        b"GET /pool HTTP/1.1\r\nHost: up.test\r\nX-Keep: first\r\nX-Keep: second\r\nContent-Length: 0\r\n\r\n"
+    for end in ["stale", "retry", "surplus", "close", "truncated", "broken"] {
+        send_all(mut output, raw, until)
+        let (take socket, _) = result.unwrap(host.accept(mut listener, until))
+        let (take from, take to) = net.split(take socket)
+        let mut input = take from
+        let mut upstream = take to
+        assert(through(mut input, b"\r\n\r\n", until) == expected)
+        send_all(mut upstream, string.as_bytes(ANSWER), until)
+        assert(status(through(mut client, b"\r\n\r\nok", until)) == 200)
+        send_all(mut output, raw, until)
+        assert(through(mut input, b"\r\n\r\n", until) == expected)
+        send_all(
+            mut upstream,
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
+            until,
+        )
+        assert(status(through(mut client, b"2\r\nok\r\n0\r\n\r\n", until)) == 200)
+        if end == "stale" {
+            continue
+        }
+        send_all(mut output, raw, until)
+        assert(through(mut input, b"\r\n\r\n", until) == expected)
+        if end == "retry" {
+            drop(take upstream)
+            closed(mut input, until)
+            let (take fresh, _) = result.unwrap(host.accept(mut listener, until))
+            let (take read, take write) = net.split(take fresh)
+            input = take read
+            upstream = take write
+            assert(through(mut input, b"\r\n\r\n", until) == expected)
+        }
+        if end == "close" || end == "retry" {
+            send_all(
+                mut upstream,
+                b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok",
+                until,
+            )
+        } else if end == "surplus" {
+            send_all(
+                mut upstream,
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nokHTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil",
+                until,
+            )
+        } else {
+            if end == "truncated" {
+                send_all(mut upstream, b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\ncut", until)
+            } else {
+                send_all(
+                    mut upstream,
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\ncut\r\nzz\r\n",
+                    until,
+                )
+            }
+            drop(take upstream)
+            let _ = through(
+                mut client,
+                if end == "truncated" {
+                    b"cut"
+                } else {
+                    b"cut\r\n"
+                },
+                until,
+            )
+            closed(mut client, until)
+            closed(mut input, until)
+            let (take next, take target) = net.split(result.unwrap(host.connect(n, address, until)))
+            client = take next
+            output = take target
+            continue
+        }
+        assert(status(through(mut client, b"\r\n\r\nok", until)) == 200)
+        closed(mut input, until)
+    }
+    send_all(
+        mut output,
+        b"GET /pool HTTP/1.1\r\nHost: a\r\nConnection: keep-alive, ClOsE\r\n\r\n",
+        until,
+    )
+    let (take socket, _) = result.unwrap(host.accept(mut listener, until))
+    let (take from, take to) = net.split(take socket)
+    let mut input = take from
+    let mut upstream = take to
+    let _ = through(mut input, b"\r\n\r\n", until)
+    send_all(mut upstream, string.as_bytes(ANSWER), until)
+    assert(status(through(mut client, b"\r\n\r\nok", until)) == 200)
+    closed(mut input, until)
+    result.unwrap(channel.send(stop, host.mono_ns(c)))
+    result.unwrap(task.join(take server))
+    Ok(())
+}
+
+type Peer {
+    input: ReadHalf,
+    output: WriteHalf,
+}
+
+fn answered_pair(
+    n: Net,
+    c: Clock,
+    mut listener: Listener,
+    addr: Addr,
+    deadline: u64,
+) -> (front_pool.Upstream, Peer) waits {
+    let request = std.http_client.Request(
+        method: "GET",
+        target: "/",
+        headers: list.new(),
+        body: Fixed(0),
+    )
+    let mut conn = result.unwrap(std.http_client.dial(n, addr, "up.test", c, request, deadline))
+    let until = At(c, deadline)
+    let (take socket, _) = result.unwrap(host.accept(mut listener, until))
+    let (take input, take output) = net.split(take socket)
+    let mut peer = Peer(input: take input, output: take output)
+    let _ = through(mut peer.input, b"\r\n\r\n", until)
+    send_all(mut peer.output, string.as_bytes(ANSWER), until)
+    result.unwrap(std.http_client.finish_request(mut conn, 2))
+    (front_pool.upstream(take conn), take peer)
+}
+
+fn idle_pair(
+    n: Net,
+    c: Clock,
+    mut listener: Listener,
+    addr: Addr,
+    deadline: u64,
+) -> (front_pool.Upstream, Peer) waits {
+    let (take connected, take peer) = answered_pair(n, c, mut listener, addr, deadline)
+    let mut lease = take connected
+    let mut body: Bytes = list.with_capacity(3)
+    while result.unwrap(std.http_client.read(mut lease.conn, mut body)) != 0 {}
+    assert(body == b"ok")
+    (take lease, take peer)
+}
+
+@test
+fn pool_retires_surplus_cancelled_and_old_leases(
+    n: Net,
+    c: Clock,
+    tasks: Tasks,
+) -> Result[(), String] waits {
+    let deadline = clock.deadline_after_ms(host.mono_ns(c), 15000)
+    let until = At(c, deadline)
+    let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 64))
+    let mut listener = take accepting
+    let (dialer, take dials) = result.unwrap(front_pool.start(c, tasks, 1, 2, 1))
+    let origin = front_pool.session(dialer)
+    for _ in 0u64 .. 4 {
+        let admitted = bound bytes 4096 {
+            front_pool.open(origin, n, addr, "up.test", deadline)
+        }
+        let conn = result.unwrap(result.unwrap(take admitted))
+        let (take socket, _) = result.unwrap(host.accept(mut listener, until))
+        let (take from, take _to) = net.split(take socket)
+        let mut input = take from
+        drop(take conn)
+        closed(mut input, until)
+    }
+    let _ = std.task.cancel_join(take dials)
+    let (time, take hand) = provide.clock(0, 0)
+    let mut timeline = take hand
+    let (owner, take worker) = result.unwrap(front_pool.start(time, tasks, 1, 64, 2))
+    let s = front_pool.session(owner)
+    let first = front_pool.Key(epoch: 1, slot: 0)
+    let second = front_pool.Key(epoch: 1, slot: 1)
+    let next = front_pool.Key(epoch: 2, slot: 0)
+    let failed: List[std.http.RequestEnd] = [PeerLost, TimedOut, Draining, AuthExpired, Transferred]
+    for end in failed {
+        let (take conn, take live) = idle_pair(n, c, mut listener, addr, deadline)
+        let mut peer = take live
+        front_pool.drained(s, first, take conn, deadline)
+        front_pool.complete(s, end)
+        assert(option.is_none(front_pool.checkout(s, first, deadline)))
+        closed(mut peer.input, until)
+    }
+    for accepted in [false, true] {
+        let (take conn, take live) = answered_pair(n, c, mut listener, addr, deadline)
+        let mut peer = take live
+        let write = result.unwrap(front_pool.writer(s, first, take conn, deadline, list.new()))
+        let mut out: Bytes = list.with_capacity(8192)
+        let flush = scoped fn(data: Bytes) -> bool waits {
+            assert(list.len(data) != 0)
+            accepted
+        }
+        assert(write(mut out, flush) == accepted)
+        drop(take write)
+        front_pool.complete(
+            s,
+            if accepted {
+                PeerLost
+            } else {
+                Completed
+            },
+        )
+        assert(option.is_none(front_pool.checkout(s, first, deadline)))
+        closed(mut peer.input, until)
+    }
+    for delayed in [false, true] {
+        let (take conn, take live) = idle_pair(n, c, mut listener, addr, deadline)
+        let mut peer = take live
+        front_pool.drained(s, first, take conn, deadline)
+        front_pool.complete(s, Completed)
+        assert(option.is_none(front_pool.checkout(s, second, deadline)))
+        if delayed {
+            send_all(mut peer.output, b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil", until)
+        } else {
+            clock.advance_to(mut timeline, 30000000001)
+        }
+        assert(option.is_none(front_pool.checkout(s, first, deadline)))
+        closed(mut peer.input, until)
+    }
+    let mut peers: List[Peer] = list.new()
+    for _ in 0u64 .. 33 {
+        let (take conn, take peer) = idle_pair(n, c, mut listener, addr, deadline)
+        front_pool.drained(s, first, take conn, deadline)
+        front_pool.complete(s, Completed)
+        list.push(mut peers, take peer)
+    }
+    closed(mut peers[32].input, until)
+    let mut leased: List[front_pool.Upstream] = list.new()
+    for _ in 0u64 .. 32 {
+        list.push(mut leased, option.unwrap(front_pool.checkout(s, first, deadline)))
+    }
+    assert(option.is_none(front_pool.checkout(s, first, deadline)))
+    while let Some(take conn) = list.pop(mut leased) {
+        front_pool.drained(s, first, take conn, deadline)
+        front_pool.complete(s, Completed)
+    }
+    let (take late, take old) = idle_pair(n, c, mut listener, addr, deadline)
+    let mut retired = take old
+    front_pool.drained(s, first, take late, deadline)
+    front_pool.publish(owner, 2)
+    front_pool.complete(s, Completed)
+    assert(option.is_none(front_pool.checkout(s, first, deadline)))
+    closed(mut retired.input, until)
+    for i in 0u64 .. 32 {
+        closed(mut peers[i].input, until)
+    }
+    let (take conn, take live) = idle_pair(n, c, mut listener, addr, deadline)
+    let mut peer = take live
+    front_pool.drained(s, next, take conn, deadline)
+    front_pool.complete(s, Completed)
+    assert(option.is_none(front_pool.checkout(s, first, deadline)))
+    let _ = std.task.cancel_join(take worker)
+    closed(mut peer.input, until)
     Ok(())
 }

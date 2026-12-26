@@ -20,7 +20,7 @@ front_v1.Config(
     cache: CachePolicy(private_request_fields: [], private_upstream_fields: [], overrides: []),
     files: [("generation", SmallFile(dir: "front-config", path: "a.txt", cap: 64, media: "text/plain"))],
     upstreams: [("origin", Upstream(port: 19442, authority: "upstream.test"))],
-    assets: [("static", AssetMount(dir: "registry-assets", mount: "/static"))],
+    assets: [("static", AssetMount(dir: "registry-assets", mount: "/static", replaced_only: Some(true)))],
     forwarding: Forwarding(strip: ["x-discard"]),
     route_defaults: RouteDefaults(methods: [Get, Head], request_body_max: 0,
         deadline_ms: 10000, cache: NoStore),

@@ -22,6 +22,18 @@ Hirsel data bundle, and replaces that policy without restarting or rebinding.
   `committed.front` this version cannot read, stops the start with exit 65; the
   operator removes `committed.front` to start again from `baseline.hdata`.
 
+## Upstream connections
+
+Front shares idle HTTP/1.1 connections across requests for the same upstream name, authority and port. The pool keeps up to 32 idle connections per upstream, bounded across all upstreams by the launch socket count. Idle connections expire after 30 seconds. Publishing a configuration closes the old idle set and prevents old requests from returning their connections to the new set.
+
+The pool handles bodyless GET, HEAD and OPTIONS requests. Other requests use fresh sockets. A connection is eligible for reuse only after a complete upload, an exact fixed-length or terminated chunked response and a successful downstream write. It checks for buffered surplus, pending data and peer closure. A stale connection can trigger one fresh dial for a bodyless GET, HEAD or OPTIONS before any response byte arrives. Front never replays an upload.
+
+Responses that need the longer relay lifetime, responses delimited by close, HEAD responses and gzip transforms retain the one-exchange relay or transform path. A fixed response up to 8 KiB that arrives in one read can be sent together with its head. Other pooled replies stream through a single buffer of up to 32 KiB.
+
+## Static file updates
+
+By default, Front copies file spans so a publisher can edit files in place. A publisher that always writes new files and atomically renames them over the old files can set `replaced_only: Some(true)` on its `AssetMount`. This promise includes encoded sidecars. It lets the HTTP writer send large spans directly from the file's pages. Never truncate or overwrite a published file on such a mount, even after the send returns. Reload to index the new files and their validators.
+
 ## Proxy deadlines
 
 Each intake accepts three optional, positive millisecond limits in `Limits`.

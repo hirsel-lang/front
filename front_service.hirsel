@@ -162,6 +162,16 @@ fn serve(
         },
         stage,
     )?
+    let (
+        pool,
+        take pool_task,
+    ) = front_pool.start(
+        c,
+        tasks,
+        front_reload.current(coordinator).epoch,
+        front_plan.sockets(baseline),
+        list.len(launch.endpoints),
+    )?
     let readiness_root = front_reload.fixed(take ready, baseline.digest)
     let (events, inbox): (Sender[Event], Receiver[Event]) = channel.new(FRONT_EVENT_SENDERS)
     let (stop_origin, public_stop): (Sender[u64], Receiver[u64]) = channel.new(1)
@@ -178,6 +188,7 @@ fn serve(
                 cfg: take origin_cfg,
                 plans: front_reload.plans(coordinator),
                 rate: front_rate.share(rate),
+                pool: front_pool.share(pool),
                 stop: take public_stop,
             ),
             channel.sender(events),
@@ -196,6 +207,7 @@ fn serve(
                 cfg: take ready_cfg,
                 plans: take readiness_root,
                 rate: front_rate.share(rate),
+                pool: front_pool.share(pool),
                 stop: take private_stop,
             ),
             channel.sender(events),
@@ -221,7 +233,10 @@ fn serve(
             Wake(take reply) => {
                 let result = front_reload.wake(mut coordinator, stage)
                 let line = match result {
-                    Ok(epoch) => "ok \(epoch)\n",
+                    Ok(epoch) => {
+                        front_pool.publish(pool, epoch)
+                        "ok \(epoch)\n"
+                    },
                     Error(error) => "error \(front_reload.describe(error))\n",
                 }
                 // try_send-drop-ok: requester-owned reply; a bounced value runs cleanup
@@ -245,6 +260,7 @@ fn serve(
     let _ = std.task.cancel_join(take signaller)
     let public_exit = task.join(take public)
     let private_exit = task.join(take private)
+    let _ = std.task.cancel_join(take pool_task)
     let _ = std.task.cancel_join(take ledger)
     match (failure, public_exit, private_exit) {
         (false, Ok(Ok(())), Ok(Ok(()))) => Ok(()),

@@ -292,6 +292,7 @@ type Origin: send {
     cfg: std.http.Config,
     plans: front_reload.Plans[front_serving.Serving],
     rate: front_rate.Handle,
+    pool: front_pool.Handle,
     stop: Receiver[u64],
 }
 
@@ -303,6 +304,7 @@ fn serve_origin(take job: Origin) waits {
         cfg: take cfg,
         plans: take plans,
         rate: take rate,
+        pool: take pool,
         stop: take stop,
     ) = take job
     let (errors, _) = provide.stderr(bytes 0, None)
@@ -318,6 +320,7 @@ fn serve_origin(take job: Origin) waits {
         cfg: take cfg,
         plans: take plans,
         rate: take rate,
+        pool: take pool,
         stop: take stop,
     )))
 }
@@ -361,6 +364,17 @@ fn served_requests_follow_the_plan(
         .unwrap(front_rate.start(launch.plan.admission, front_plan.sockets(launch.plan), c, tasks))
     let (take listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let (stop, stopped): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let (
+        take pool,
+        take _owner,
+    ) = result
+        .unwrap(front_pool.start(
+        c,
+        tasks,
+        1,
+        front_plan.sockets(launch.plan),
+        list.len(launch.endpoints),
+    ))
     let server = task.spawn(
         tasks,
         bytes 16777216,
@@ -371,6 +385,7 @@ fn served_requests_follow_the_plan(
             cfg: front_serving.limits(launch.plan.intakes[0]),
             plans: front_reload.fixed(take serving, launch.plan.digest),
             rate: front_rate.share(rate),
+            pool: take pool,
             stop: take stopped,
         ),
         serve_origin,
@@ -471,6 +486,17 @@ fn full_intake_is_refused_only_by_rate(
         .unwrap(front_rate.start(launch.plan.admission, front_plan.sockets(launch.plan), c, tasks))
     let (take listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 256))
     let (stop, stopped): (Sender[u64], Receiver[u64]) = channel.new(1)
+    let (
+        take pool,
+        take _owner,
+    ) = result
+        .unwrap(front_pool.start(
+        c,
+        tasks,
+        1,
+        front_plan.sockets(launch.plan),
+        list.len(launch.endpoints),
+    ))
     let server = task.spawn(
         tasks,
         bytes origin_budget,
@@ -481,6 +507,7 @@ fn full_intake_is_refused_only_by_rate(
             cfg: take cfg,
             plans: front_reload.fixed(take serving, launch.plan.digest),
             rate: front_rate.share(rate),
+            pool: take pool,
             stop: take stopped,
         ),
         serve_origin,

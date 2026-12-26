@@ -365,11 +365,12 @@ fn proxied_heads_follow_http_19() -> Result[(), String] {
     let mut index = 0u64
     for c in cases() {
         let origin = origin(c.origin, c.head)
+        let facts = origin.facts
         let (
             coding,
             rewritten,
-        ) = front_proxy.reply(asked(c), origin, c.cache, policy(), transform(), c.secrecy)
-        let sent = front_proxy.coded_fields(coding, origin.facts, rewritten)
+        ) = front_proxy.reply(asked(c), take origin, c.cache, policy(), transform(), c.secrecy)
+        let sent = front_proxy.coded_fields(coding, facts, rewritten)
         if coding != c.coding || !same_fields(sent, fields(c.sent)) {
             return Error("case \(index) sent another coding or head")
         }
@@ -385,6 +386,7 @@ fn request_credentials_only_block_caching() -> Result[(), String] {
         b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2048\r\nETag: \"v1\"\r\n\r\n"
     for secrecy in [std.http1.SecretFree, std.http1.Undeclared] {
         let origin = origin(raw, false)
+        let facts = origin.facts
         let mut coding = std.http1.dynamic_request()
         std.http1.dynamic_request_field(mut coding, b"Accept-Encoding", b"gzip")
         let ask = front_proxy.Exchange(
@@ -397,8 +399,8 @@ fn request_credentials_only_block_caching() -> Result[(), String] {
         let (
             chosen,
             rewritten,
-        ) = front_proxy.reply(ask, origin, Relay, policy(), transform(), secrecy)
-        let sent = front_proxy.coded_fields(chosen, origin.facts, rewritten)
+        ) = front_proxy.reply(ask, take origin, Relay, policy(), transform(), secrecy)
+        let sent = front_proxy.coded_fields(chosen, facts, rewritten)
         let wanted = if secrecy == std.http1.SecretFree {
             assert(chosen == std.http1.Encode(std.http1.Gzip))
             b"Content-Type: text/html\r\nETag: W/\"v1\"\r\nCache-Control: no-store\r\nCDN-Cache-Control: no-store\r\nVary: Accept-Encoding\r\nContent-Encoding: gzip\r\n"

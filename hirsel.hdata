@@ -9,6 +9,7 @@ pkg_v1.Package(
         ("front_reload.hirsel", "front_reload"),
         ("front_serving.hirsel", "front_serving"),
         ("front_proxy.hirsel", "front_proxy"),
+        ("front_pool.hirsel", "front_pool"),
         ("front_rate.hirsel", "front_rate"),
         ("front_service.hirsel", "main"),
         ("main.hirsel", "front_check"),
@@ -188,6 +189,28 @@ pkg_v1.Package(
             ),
             (
                 "hirsel.ai/front@1/framing_laws/surplus_upstream_bytes_never_answer_the_next_request",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/reusable_only_between_complete_exchanges",
+                TestRun(
+                    grant_change: Some(ReplaceAll([
+                        Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Net(Connect(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),
+                        Clock,
+                        Tasks,
+                    ])),
+                ),
+            ),
+            (
+                "hirsel.ai/front@1/framing_laws/pool_retires_surplus_cancelled_and_old_leases",
                 TestRun(
                     grant_change: Some(ReplaceAll([
                         Net(Listen(cidr: "127.0.0.1/32", first_port: 0, last_port: 65535)),

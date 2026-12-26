@@ -35,7 +35,7 @@ pub type Endpoint: shareable + send {
 pub type Action: shareable + send =
     Proxy(endpoint: Endpoint, failure: front_v1.Failure)
     | Refuse(u16)
-    | Assets(name: String, dir: String, mount: String)
+    | Assets(name: String, dir: String, mount: String, replaced_only: bool)
     | File(name: String, dir: String, path: String, cap: u64, media: String)
     | Sitemap(Bytes)
 
@@ -71,6 +71,7 @@ pub type Intake: shareable + send {
 }
 
 pub type Plan: shareable + send {
+    epoch: u64,
     digest: String,
     host: String,
     intakes: List[Intake],
@@ -220,6 +221,7 @@ fn build(cfg: front_v1.Config, take digest: String) -> Plan {
     let tables = build_tables(cfg, names, routes)
     let intakes = build_intakes(cfg, names)
     Plan(
+        epoch: 1,
         digest: take digest,
         host: string.from(cfg.host),
         intakes: take intakes,
@@ -352,7 +354,12 @@ fn resolve_action(cfg: front_v1.Config, action: front_v1.Action) -> Action {
         Refuse(s) => Refuse(s),
         Assets(name) => {
             let a = option.unwrap(map.get(cfg.assets, name))
-            Assets(name: string.from(name), dir: string.from(a.dir), mount: string.from(a.mount))
+            Assets(
+                name: string.from(name),
+                dir: string.from(a.dir),
+                mount: string.from(a.mount),
+                replaced_only: a.replaced_only == Some(true),
+            )
         },
         File(name) => {
             let f = option.unwrap(map.get(cfg.files, name))

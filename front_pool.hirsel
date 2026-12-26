@@ -1,0 +1,366 @@
+const IDLE_PER_ENDPOINT: u64 = 32
+
+const IDLE_MS: u64 = 30000
+
+pub type Key: key + send {
+    epoch: u64,
+    slot: u64,
+}
+
+pub type Upstream: send {
+    conn: Box[std.http_client.Connection],
+    scratch: Bytes,
+}
+
+pub fn upstream(take conn: std.http_client.Connection) -> Upstream {
+    Upstream(conn: box.new(take conn), scratch: list.new())
+}
+
+pub fn detach(take lease: Upstream) -> std.http_client.Connection {
+    let Upstream(conn: take conn, ..) = take lease
+    box.unbox(take conn)
+}
+
+type Dial: send {
+    network: Net,
+    address: Addr,
+    authority: String,
+    deadline: u64,
+    deliver: Sender[Result[Upstream, std.http_client.Error]],
+}
+
+const DIAL_BYTES: u64 = std.http1.HEAD_MAX
+    + 2 * std.http_client.HEAD_BYTES
+    + bytes[std.http_client.Connection]
+    + 256
+
+const RELAY_BYTES: u64 = 32768
+
+type Idle: send {
+    key: Key,
+    socket: Upstream,
+    expiry: u64,
+}
+
+type Message: send =
+    Borrow(Key, Sender[Option[Upstream]])
+    | Open(Dial)
+    | Return(Idle)
+    | Relay(Idle, Receiver[Bytes], Sender[Bytes], Sender[Idle])
+    | Publish(u64, Sender[()])
+
+pub opaque type Handle: send {
+    queue: Sender[Message],
+    clock: Clock,
+}
+
+type Pending: send = Ready(Idle) | Reading(Receiver[Idle])
+
+pub opaque type Session: send {
+    owner: Handle,
+    finished: Sender[Pending],
+    pending: Receiver[Pending],
+}
+
+pub fn session_bytes() -> u64 noalloc {
+    option.unwrap(charge.channel(bytes[Pending], 1))
+}
+
+pub fn session(owner: Handle) -> Session {
+    let (finished, pending): (Sender[Pending], Receiver[Pending]) = channel.new(1)
+    Session(owner: share(owner), finished: take finished, pending: take pending)
+}
+
+pub fn share(owner: Handle) -> Handle noalloc {
+    Handle(queue: channel.sender(owner.queue), clock: owner.clock)
+}
+
+fn funding(limit: u64, sockets: u64) -> Option[u64] noalloc {
+    let list_bytes = charge.seq(bytes[Idle], limit)?
+    let per_socket = DIAL_BYTES + RELAY_BYTES
+    let live = int.checked_mul(sockets, charge.task(bytes[()], per_socket)?)?
+    let tasks = int.checked_add(live, int.checked_mul(limit, per_socket)?)?
+    int.checked_add(list_bytes, int.checked_add(tasks, charge.task_set(sockets)?)?)
+}
+
+pub fn start(
+    c: Clock,
+    tasks: Tasks,
+    epoch: u64,
+    sockets: u64,
+    endpoints: u64,
+) -> Result[(Handle, Task[()]), front_reload.ReloadError] {
+    let limit = order.min(sockets, int.saturating_mul(endpoints, IDLE_PER_ENDPOINT))
+    let Some(budget) = funding(limit, sockets) else {
+        return Error(Binding("idle pool size overflows"))
+    }
+    let (queue, inbox): (Sender[Message], Receiver[Message]) = channel.new(order.max(1u64, limit))
+    let task = task.try_spawn(tasks, bytes budget, c, tasks, take inbox, epoch, limit, sockets, run)
+        ?=> |(cap, _)| StageCapacity(cap)
+    Ok((Handle(queue: take queue, clock: c), take task))
+}
+
+pub fn publish(owner: Handle, epoch: u64) waits {
+    let (ack, done): (Sender[()], Receiver[()]) = channel.new(1)
+    if let Ok(()) = channel.send(owner.queue, Publish(epoch, take ack)) {
+        let _ = channel.receive(done)
+    }
+}
+
+fn run(
+    c: Clock,
+    tasks: Tasks,
+    take inbox: Receiver[Message],
+    first: u64,
+    limit: u64,
+    sockets: u64,
+) waits {
+    let mut workers = result.unwrap(task.set::[()](sockets))
+    let mut epoch = first
+    let mut idle: List[Idle] = list.with_capacity(limit)
+    loop {
+        let until = if list.len(idle) == 0 {
+            Never
+        } else {
+            At(c, idle[0].expiry)
+        }
+        let message = channel.receive_until(inbox, until)
+        let now = host.mono_ns(c)
+        while list.len(idle) != 0 && idle[0].expiry <= now {
+            let _ = list.remove(mut idle, 0)
+        }
+        match take message {
+            Error(Closed) => return,
+            Error(Empty) => {},
+            Ok(Publish(next, take ack)) => {
+                list.clear(mut idle)
+                epoch = next
+                let _ = channel.try_send(ack, ())
+            },
+            Ok(Borrow(key, take reply)) => {
+                let mut found: Option[Upstream] = None
+                let mut i = list.len(idle)
+                while i > 0 {
+                    i -= 1
+                    if idle[i].key == key {
+                        let Idle(socket: take socket, ..) = list.remove(mut idle, i)
+                        found = Some(take socket)
+                        break
+                    }
+                }
+                let _ = channel.try_send(reply, take found)
+            },
+            Ok(Open(take dial)) => {
+                while let Some(_) = task.try_next(mut workers) {}
+                if task.len(workers) < sockets {
+                    if let Ok(
+                        take child,
+                    ) = task.try_spawn(tasks, bytes DIAL_BYTES, c, take dial, connect) {
+                        let _ = task.add(mut workers, take child)
+                    }
+                }
+            },
+            Ok(Relay(take item, take buffers, take blocks, take finished)) => {
+                while let Some(_) = task.try_next(mut workers) {}
+                if task.len(workers) < sockets {
+                    let mut lease = take item
+                    if list.capacity(lease.socket.scratch) == 0 {
+                        lease.socket.scratch = list.with_capacity(RELAY_BYTES)
+                    }
+                    if let Ok(
+                        take child,
+                    ) = task.try_spawn(
+                        tasks,
+                        bytes 0u64,
+                        take lease,
+                        take buffers,
+                        take blocks,
+                        take finished,
+                        read_body,
+                    ) {
+                        let _ = task.add(mut workers, take child)
+                    }
+                }
+            },
+            Ok(Return(take item)) => {
+                if item.key.epoch != epoch || list.len(idle) >= limit || item.expiry <= now {
+                    continue
+                }
+                let mut count = 0u64
+                for other in idle {
+                    if other.key == item.key {
+                        count += 1
+                    }
+                }
+                if count < IDLE_PER_ENDPOINT {
+                    let mut parked = take item
+                    parked.expiry = clock.deadline_after_ms(now, IDLE_MS)
+                    list.push(mut idle, take parked)
+                }
+            },
+        }
+    }
+}
+
+fn connect(c: Clock, take dial: Dial) waits {
+    let answer = match std.http_client.open(
+        dial.network,
+        dial.address,
+        dial.authority,
+        c,
+        dial.deadline,
+    ) {
+        Ok(take conn) => Ok(upstream(take conn)),
+        Error(error) => Error(error),
+    }
+    let _ = channel.try_send(dial.deliver, take answer)
+}
+
+pub fn open(
+    s: Session,
+    network: Net,
+    address: Addr,
+    authority: String,
+    deadline: u64,
+) -> Result[Upstream, std.http_client.Error] waits {
+    let (
+        deliver,
+        result,
+    ): (
+        Sender[Result[Upstream, std.http_client.Error]],
+        Receiver[Result[Upstream, std.http_client.Error]],
+    ) = channel.new(1)
+    let dial = Dial(
+        network,
+        address,
+        authority: string.from(authority),
+        deadline,
+        deliver: take deliver,
+    )
+    if let Error(_) = channel.send(s.owner.queue, Open(take dial)) {
+        return Error(Cancelled)
+    }
+    match channel.receive_until(result, At(s.owner.clock, deadline)) {
+        Ok(take answer) => take answer,
+        Error(Empty) => Error(Deadline),
+        Error(Closed) => Error(Cancelled),
+    }
+}
+
+pub fn checkout(s: Session, key: Key, deadline: u64) -> Option[Upstream] waits {
+    let (reply, result): (Sender[Option[Upstream]], Receiver[Option[Upstream]]) = channel.new(1)
+    if let Error(_) = channel.try_send(s.owner.queue, Borrow(key, take reply)) {
+        return None
+    }
+    let Ok(Some(take socket)) = channel.receive_until(result, At(s.owner.clock, deadline)) else {
+        return None
+    }
+    let mut lease = take socket
+    if !std.http_client.quiet(mut lease.conn) {
+        return None
+    }
+    Some(take lease)
+}
+
+pub fn complete(s: Session, end: std.http.RequestEnd) waits {
+    let Ok(take pending) = channel.try_receive(s.pending) else {
+        return
+    }
+    let Completed = end else {
+        return
+    }
+    let item = match take pending {
+        Ready(take item) => take item,
+        Reading(take receipt) => match channel.try_receive(receipt) {
+            Ok(take item) => take item,
+            _ => return,
+        },
+    }
+    let Idle(key, socket: take socket, expiry) = take item
+    let mut lease = take socket
+    let now = host.mono_ns(s.owner.clock)
+    if now < expiry
+        && std.http_client.keeps_alive(lease.conn)
+        && std.http_client.drained(lease.conn)
+        && std.http_client.quiet(mut lease.conn) {
+        let entry = Idle(key, socket: take lease, expiry)
+        let _ = channel.try_send(s.owner.queue, Return(take entry))
+    }
+}
+
+pub fn drained(s: Session, key: Key, take conn: Upstream, deadline: u64) {
+    let item = Idle(key, socket: take conn, expiry: deadline)
+    let _ = channel.try_send(s.finished, Ready(take item))
+}
+
+fn read_body(
+    take item: Idle,
+    take buffers: Receiver[Bytes],
+    take blocks: Sender[Bytes],
+    take finished: Sender[Idle],
+) waits {
+    let mut item = take item
+    while let Ok(take buffer) = channel.receive(buffers) {
+        if list.capacity(buffer) != 0 {
+            item.socket.scratch = take buffer
+        }
+        list.clear(mut item.socket.scratch)
+        let Ok(n) = std.http_client.read(mut item.socket.conn, mut item.socket.scratch) else {
+            return
+        }
+        if n == 0 {
+            let _ = channel.try_send(finished, take item)
+            let _ = channel.try_send(blocks, list.new())
+            return
+        }
+        if let Error(_) = channel.send(blocks, replace(mut item.socket.scratch, list.new())) {
+            return
+        }
+    }
+}
+
+pub fn writer(
+    s: Session,
+    key: Key,
+    take upstream: Upstream,
+    deadline: u64,
+    take prefix: Bytes,
+) -> Result[std.http.BodyWriter, std.http.HandlerError] waits {
+    let (lend, buffers): (Sender[Bytes], Receiver[Bytes]) = channel.new(1)
+    let (blocks, receive): (Sender[Bytes], Receiver[Bytes]) = channel.new(1)
+    let (finished, receipt): (Sender[Idle], Receiver[Idle]) = channel.new(1)
+    let item = Idle(key, socket: take upstream, expiry: deadline)
+    if let Error(_) = channel.try_send(s.finished, Reading(take receipt)) {
+        return Error(InvalidRelay)
+    }
+    if let Error(
+        _,
+    ) = channel.send(s.owner.queue, Relay(take item, take buffers, take blocks, take finished)) {
+        return Error(InvalidRelay)
+    }
+    let write: std.http.BodyWriter = fn(
+        mut _block: Bytes,
+        flush: scoped fn(Bytes) -> bool waits,
+    ) -> bool waits {
+        if list.len(prefix) != 0 && !flush(prefix) {
+            return false
+        }
+        let mut scratch: Bytes = list.new()
+        loop {
+            if let Error(_) = channel.send(lend, take scratch) {
+                return false
+            }
+            let Ok(take data) = channel.receive(receive) else {
+                return false
+            }
+            scratch = take data
+            if list.len(scratch) == 0 {
+                return true
+            }
+            if !flush(scratch) {
+                return false
+            }
+        }
+    }
+    Ok(take write)
+}
