@@ -9,6 +9,10 @@ pub type Rule: shareable + send {
 
 pub opaque type Handle: send {
     queue: Sender[Request],
+    slot: Sender[Slot],
+    parked: Receiver[Slot],
+    hold: Sender[Slot],
+    active: Receiver[Slot],
 }
 
 pub type Decision: key + send = Admit | Limited(u64) | Busy | Unavailable
@@ -18,7 +22,7 @@ pub opaque resource type Lease: send {
     class_id: u64,
     ip: Ip,
     armed: bool,
-} drop(lease) {
+} drop(lease) noalloc {
     if lease.armed {
         // The ledger never drops an armed lease, so this send cannot wait on itself.
         let _ = channel.send(lease.release, Release(lease.class_id, lease.ip))
@@ -27,11 +31,24 @@ pub opaque resource type Lease: send {
 
 type Request: send = Ask(Ask) | Release(u64, Ip)
 
+type Slot: send {
+    reply: Sender[Reply],
+    result: Receiver[Reply],
+    lease: Option[Lease],
+}
+
+type Reply: send {
+    to: Sender[Reply],
+    decision: Decision,
+    credit: Option[std.http.SendCredit],
+    lease: Option[Lease],
+}
+
 type Ask: send {
-    rule: Rule,
+    rule: Arc[Rule],
     ip: Ip,
     lease: Option[Lease],
-    reply: Sender[(Decision, Option[std.http.SendCredit], Option[Lease])],
+    reply: Sender[Reply],
 }
 
 type ClientKey: key = (u64, Ip)
@@ -97,7 +114,7 @@ pub fn start(
         run,
     )
         ?=> |(capacity, _)| StageCapacity(capacity)
-    Ok((Handle(queue: take queue), take owner))
+    Ok((handle(take queue, None), take owner))
 }
 
 fn ledger_bytes(launch: front_v1.Admission) -> Option[u64] noalloc {
@@ -126,8 +143,46 @@ fn ledger_bytes(launch: front_v1.Admission) -> Option[u64] noalloc {
     Some(total)
 }
 
+pkg fn session_bytes() -> Option[u64] noalloc {
+    let slots = int.checked_mul(2u64, charge.channel(bytes[Slot], 1)?)?
+    int.checked_add(slots, int.checked_add(lease_bytes()?, charge.channel(bytes[Reply], 1)?)?)
+}
+
+fn handle(take queue: Sender[Request], take lease: Option[Lease]) -> Handle {
+    let (slot, parked): (Sender[Slot], Receiver[Slot]) = channel.new(1)
+    let (hold, active): (Sender[Slot], Receiver[Slot]) = channel.new(1)
+    let (reply, incoming): (Sender[Reply], Receiver[Reply]) = channel.new(1)
+    result
+        .unwrap(channel.try_send(
+        slot,
+        Slot(reply: take reply, result: take incoming, lease: take lease),
+    ))
+    Handle(
+        queue: take queue,
+        slot: take slot,
+        parked: take parked,
+        hold: take hold,
+        active: take active,
+    )
+}
+
 pub fn share(ledger: Handle) -> Handle {
-    Handle(queue: channel.sender(ledger.queue))
+    handle(channel.sender(ledger.queue), None)
+}
+
+pkg fn session(ledger: Handle) -> Handle {
+    handle(channel.sender(ledger.queue), unarmed(ledger))
+}
+
+pkg fn complete(own: Handle) waits {
+    if channel.depth(own.active) == 0 {
+        return
+    }
+    let mut slot = result.unwrap(channel.try_receive(own.active))
+    if let Some(mut lease) = slot.lease {
+        release(mut lease)
+    }
+    result.unwrap(channel.try_send(own.slot, take slot))
 }
 
 pub fn lease_bytes() -> Option[u64] noalloc {
@@ -201,47 +256,51 @@ pub fn leased(rule: Rule) -> bool noalloc {
 
 pub fn admit(
     ledger: Handle,
-    rule: Rule,
+    rule: Arc[Rule],
     ip: Ip,
     mut lease: Option[Lease],
-) -> (Decision, Option[std.http.SendCredit]) waits {
-    let (
-        reply,
-        result,
-    ): (
-        Sender[(Decision, Option[std.http.SendCredit], Option[Lease])],
-        Receiver[(Decision, Option[std.http.SendCredit], Option[Lease])],
-    ) = channel.new(1)
-    let ask = Ask(rule: clone(rule), ip: ip, lease: replace(mut lease, None), reply: take reply)
-    match channel.try_send(ledger.queue, Ask(take ask)) {
-        Ok(()) => {},
-        Error(Full(take refused)) => {
-            lease = unsent(take refused)
-            return (Unavailable, None)
-        },
-        Error(Closed(take refused)) => {
-            lease = unsent(take refused)
-            return (Unavailable, None)
-        },
+) -> (Decision, Option[std.http.SendCredit]) waits noalloc {
+    let Ok(
+        Slot(reply: take reply, result: take result, lease: take mut parked),
+    ) = channel.try_receive(ledger.parked) else {
+        return (Unavailable, None)
     }
-    match channel.receive(result) {
-        Ok(take answer) => {
-            let (outcome, take credit, take back) = take answer
-            lease = take back
-            (outcome, take credit)
-        },
-        Error(_) => (Unavailable, None),
+    let pooled = leased(rule) && option.is_some(parked) && option.is_none(lease)
+    let held = if pooled {
+        replace(mut parked, None)
+    } else {
+        replace(mut lease, None)
     }
+    // Only the ask owns a sender during the wait. Cancelling the caller drops the receiver.
+    let ask = Ask(rule: arc.share(rule), ip: ip, lease: take held, reply: take reply)
+    let answer = match channel.try_send(ledger.queue, Ask(take ask)) {
+        Ok(()) => match channel.receive(result) {
+            Ok(take received) => take received,
+            Error(_) => return (Unavailable, None),
+        },
+        Error(Full(take refused)) => unsent(take refused),
+        Error(Closed(take refused)) => unsent(take refused),
+    }
+    let Reply(to: take to, decision, credit: take credit, lease: take back) = take answer
+    let target = if pooled {
+        parked = take back
+        view ledger.hold
+    } else {
+        lease = take back
+        view ledger.slot
+    }
+    let slot = Slot(reply: take to, result: take result, lease: take parked)
+    if let Error(_) = channel.try_send(target, take slot) {
+        fail("rate slot already occupied")
+    }
+    (decision, take credit)
 }
 
-fn unsent(take refused: Request) -> Option[Lease] {
-    match take refused {
-        Ask(take ask) => {
-            let Ask(lease: take kept, ..) = take ask
-            take kept
-        },
-        Release(..) => None,
+fn unsent(take refused: Request) -> Reply noalloc {
+    let Ask(Ask(lease: take kept, reply: take to, ..)) = take refused else {
+        fail("unexpected rate release")
     }
+    Reply(to: take to, decision: Unavailable, credit: None, lease: take kept)
 }
 
 fn put_token(tx: Sender[()]) {
@@ -394,15 +453,21 @@ fn respond(mut ledger: Ledger, take ask: Ask, at: u64) {
     // A handler that gave up never reads the reply: settle its lease here, since a
     // finalizer run by the ledger would send to the ledger's own queue. Dropping a
     // SendCredit uses non-waiting try_send on its class channel and cannot wait here.
-    match channel.try_send(reply, (outcome, take credit, take lease)) {
+    let answer = Reply(
+        to: channel.sender(reply),
+        decision: outcome,
+        credit: take credit,
+        lease: take lease,
+    )
+    match channel.try_send(reply, take answer) {
         Ok(()) => {},
         Error(Full(take lost)) => settle(mut ledger, take lost),
         Error(Closed(take lost)) => settle(mut ledger, take lost),
     }
 }
 
-fn settle(mut ledger: Ledger, take lost: (Decision, Option[std.http.SendCredit], Option[Lease])) {
-    let (_, take _credit, take kept) = take lost
+fn settle(mut ledger: Ledger, take lost: Reply) {
+    let Reply(lease: take kept, ..) = take lost
     let Some(take lease) = take kept else {
         return
     }

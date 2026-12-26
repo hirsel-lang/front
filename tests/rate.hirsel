@@ -1,0 +1,149 @@
+fn policy(cap: u64, burst: u64) -> front_v1.Admission {
+    let mut clients: Map[String, front_v1.Bucket] = map.new()
+    map.insert(mut clients, string.from("client"), front_v1.Bucket(interval_ns: 60000000000, burst))
+    let mut classes: Map[String, front_v1.Class] = map.new()
+    map.insert(
+        mut classes,
+        string.from("work"),
+        front_v1.Class(
+            client: string.from("client"),
+            global: None,
+            active: Some(cap),
+            active_per_client: Some(1),
+        ),
+    )
+    front_v1.Admission(clients_max: 16, clients: take clients, classes: take classes)
+}
+
+type Attempt = (Decision, Option[std.http.SendCredit], Handle)
+
+fn pending(take own: Handle, take rule: Arc[Rule], ip: Ip) -> Attempt waits noalloc {
+    let mut lease: Option[Lease] = None
+    let (decision, take credit) = admit(own, rule, ip, mut lease)
+    (decision, take credit, take own)
+}
+
+fn expect(own: Handle, rule: Arc[Rule], ip: Ip, want: Decision) waits {
+    let mut lease: Option[Lease] = None
+    let (decision, take credit) = result.unwrap(
+        bound bytes 0 {
+            admit(own, rule, ip, mut lease)
+        },
+    )
+    assert(decision == want && option.is_none(lease))
+    assert(option.is_some(credit) == (decision == Admit && option.is_some(rule.active)))
+}
+
+@test
+fn admission_slots_follow_order_and_ownership(c: Clock, tasks: Tasks) -> Result[(), String] waits {
+    let launch = policy(2, 1)
+    let (rate, take owner) = result.unwrap(start(launch, 4, c, tasks))
+    let current = latest.new(arc.new(result.unwrap(bind_rule("work", launch, launch))))
+    let before = latest.read(current)
+    let a = V4(192, 0, 2, 1)
+    let b = V4(192, 0, 2, 2)
+    let (gate, inbox): (Sender[Request], Receiver[Request]) = channel.new(1)
+    let first = task.spawn(
+        tasks,
+        bytes 0,
+        handle(channel.sender(gate), unarmed(rate)),
+        latest.read(current),
+        a,
+        pending,
+    )
+    let older = result.unwrap(channel.receive(inbox))
+    latest.publish(current, arc.new(result.unwrap(bind_rule("work", policy(1, 0), launch))))
+    let after = latest.read(current)
+    let second = task.spawn(
+        tasks,
+        bytes 0,
+        handle(channel.sender(gate), unarmed(rate)),
+        latest.read(current),
+        b,
+        pending,
+    )
+    let newer = result.unwrap(channel.receive(inbox))
+    result.unwrap(channel.try_send(rate.queue, take older))
+    result.unwrap(channel.try_send(rate.queue, take newer))
+    let (denied, take none, take two) = result.unwrap(task.join(take second))
+    assert(denied == Busy && option.is_none(none))
+    let (granted, take held, take one) = result.unwrap(task.join(take first))
+    assert(granted == Admit && option.is_some(held))
+    expect(one, after, a, Unavailable)
+    complete(two)
+    let budget = option.unwrap(session_bytes())
+    let own = result.unwrap(
+        bound bytes budget {
+            session(rate)
+        },
+    )
+    expect(own, before, b, Unavailable)
+    complete(own)
+    drop(take held)
+    expect(own, after, a, Busy)
+    complete(own)
+    complete(one)
+    complete(one)
+    let mut missing: Option[Lease] = None
+    let (unavailable, take absent) = admit(rate, after, a, mut missing)
+    assert(unavailable == Unavailable && option.is_none(absent))
+    let (limited, take refused) = admit(own, after, a, mut missing)
+    assert(option.is_none(refused))
+    assert(
+        match limited {
+            Limited(wait) => wait > 0,
+            _ => false
+        },
+    )
+    complete(own)
+    expect(own, before, a, Admit)
+    complete(own)
+    expect(own, after, b, Admit)
+    complete(own)
+
+    let waiting = handle(channel.sender(gate), None)
+    let mut loan = unarmed(rate)
+    result.unwrap(channel.try_send(gate, Release(0, b)))
+    let (full, take no_credit) = admit(waiting, before, b, mut loan)
+    assert(full == Unavailable && option.is_some(loan) && option.is_none(no_credit))
+    let Release(0, seen) = result.unwrap(channel.receive(inbox)) else {
+        fail("admission displaced a queued release")
+    }
+    assert(seen == b)
+    let third = V4(192, 0, 2, 3)
+    let cancelled = task.spawn(
+        tasks,
+        bytes 0,
+        handle(channel.sender(gate), unarmed(rate)),
+        arc.share(after),
+        third,
+        pending,
+    )
+    let late = result.unwrap(channel.receive(inbox))
+    let Error(Cancelled(_)) = std.task.cancel_join(take cancelled) else {
+        fail("caller did not cancel")
+    }
+    result.unwrap(channel.try_send(rate.queue, take late))
+    let widened = arc.new(result.unwrap(bind_rule("work", policy(1, 1), launch)))
+    expect(own, widened, third, Admit)
+    complete(own)
+    let lost = task.spawn(tasks, bytes 0, share(waiting), arc.share(before), b, pending)
+    let accepted = result.unwrap(channel.receive(inbox))
+    drop(take inbox)
+    drop(take accepted)
+    let (gone, take empty, take _closed) = result.unwrap(task.join(take lost))
+    assert(gone == Unavailable && option.is_none(empty))
+    let (closed, take nothing) = admit(waiting, before, b, mut loan)
+    assert(closed == Unavailable && option.is_some(loan) && option.is_none(nothing))
+    let fourth = V4(192, 0, 2, 4)
+    let (ok, take final_credit) = admit(rate, before, fourth, mut loan)
+    assert(ok == Admit && option.is_some(final_credit))
+    drop(take final_credit)
+    expect(own, before, fourth, Busy)
+    complete(own)
+    drop(take loan)
+    expect(own, before, fourth, Admit)
+    complete(own)
+    let _ = std.task.cancel_join(take owner)
+    Ok(())
+}

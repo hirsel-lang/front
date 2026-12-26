@@ -149,7 +149,7 @@ type CreditConn: send {
 }
 
 type CreditShared: shareable + send {
-    rule: front_rate.Rule,
+    rule: Arc[front_rate.Rule],
     status: u16,
 }
 
@@ -312,7 +312,7 @@ fn make_plan(cap: u64, status: u16) -> Arc[CreditPlan] {
     arc
         .new(CreditPlan(
         routes: arc.new(result.unwrap(std.router.build(take builder))),
-        shared: arc.new(CreditShared(rule: test_rule(cap), status: status)),
+        shared: arc.new(CreditShared(rule: arc.new(test_rule(cap)), status: status)),
     ))
 }
 
@@ -371,7 +371,7 @@ fn run_server(take job: ServerJob) waits {
         routes: credit_router,
         body_policy: None,
         state: credit_shared,
-        connection_bytes: bytes[CreditConn] * 3 + 128,
+        connection_bytes: bytes[CreditConn] * 3 + 128 + option.unwrap(front_rate.session_bytes()),
         make_connection: fn() -> CreditConn {
             CreditConn(
                 rate: front_rate.share(rate),
