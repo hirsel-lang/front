@@ -49,7 +49,7 @@ fn ask(rate: front_rate.Handle, rule: Arc[front_rate.Rule], ip: Ip) -> front_rat
 fn limited(decision: front_rate.Decision) -> bool noalloc {
     match decision {
         Limited(_) => true,
-        _ => false,
+        front_rate.Admit | front_rate.Busy | front_rate.Unavailable => false,
     }
 }
 
@@ -73,7 +73,27 @@ fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result
     assert(
         match front_reload.open(state, first, kept, stage) {
             Error(StateHeld) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     let held = front_reload.current(coord)
@@ -85,13 +105,53 @@ fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result
     assert(
         match front_reload.apply(mut coord, 1, Reload(string.from(third_id)), stage) {
             Error(Stale(2)) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     assert(
         match front_reload.apply(mut coord, 2, Reload(string.from(third_id)), stage) {
             Error(Draining(1)) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     let _ = take held
@@ -99,7 +159,27 @@ fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result
     assert(
         match front_reload.apply(mut coord, 2, Reload(string.from(third_id)), stage) {
             Error(DigestMismatch) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     receipt(coord, 2, next_id)
@@ -107,14 +187,54 @@ fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result
     assert(
         match front_reload.apply(mut coord, 2, Reload(string.from(invalid)), stage) {
             Error(BadDigest) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     front_reload.stop(mut coord)
     assert(
         match front_reload.apply(mut coord, 2, Rollback, stage) {
             Error(Stopped) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     let _ = take coord
@@ -123,7 +243,27 @@ fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result
     assert(
         match front_reload.apply(mut recovered, 2, Rollback, revoked) {
             Error(Binding(_)) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     receipt(recovered, 2, next_id)
@@ -153,7 +293,27 @@ fn recovery_refuses_corrupt_receipt_and_revoked_active(
     assert(
         match front_reload.open(state, snapshot, kept, revoked) {
             Error(Binding(_)) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     let recovered = result.unwrap(front_reload.open(state, snapshot, kept, stage))
@@ -163,7 +323,27 @@ fn recovery_refuses_corrupt_receipt_and_revoked_active(
     assert(
         match front_reload.open(state, snapshot, kept, stage) {
             Error(BadRecord) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     result.unwrap(host.remove_tree(base, name))
@@ -340,7 +520,27 @@ fn stale_record_starts_a_new_lineage(
     assert(
         match front_reload.apply(mut lineage, 3, Rollback, stage_refused) {
             Error(NoRollback) => true,
-            _ => false,
+            Ok(..)
+                | Error(
+                    front_reload.StateHeld
+                        | front_reload.ReadFailure(..)
+                        | front_reload.LockFailure(..)
+                        | front_reload.BadRecord
+                        | front_reload.BadManifest
+                        | front_reload.BadDigest
+                        | front_reload.DigestMismatch
+                        | front_reload.Invalid(..)
+                        | front_reload.Binding(..)
+                        | front_reload.StageCapacity(..)
+                        | front_reload.WriteFailure(..)
+                        | front_reload.DurabilityUnknown(..)
+                        | front_reload.Fenced
+                        | front_reload.Stopped
+                        | front_reload.Stale(..)
+                        | front_reload.Draining(..)
+                        | front_reload.NoRollback
+                        | front_reload.EpochExhausted,
+                ) => false,
         },
     )
     let _ = take lineage

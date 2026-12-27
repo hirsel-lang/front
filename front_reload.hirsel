@@ -205,7 +205,15 @@ fn read_record(state: Dir) -> Result[Option[Record], ReloadError] waits {
     let mut raw: Bytes = list.new()
     match std.file.read_bounded(state, mut raw, STATE_FILE, RECORD_MAX) {
         Error(ReadError(Io(NotFound))) => return Ok(None),
-        Error(error) => return Error(ReadFailure(error)),
+        Error(ReadError(Io(Denied))) => return Error(ReadFailure(ReadError(Io(Denied)))),
+        Error(ReadError(Io(Exists))) => return Error(ReadFailure(ReadError(Io(Exists)))),
+        Error(ReadError(Io(Closed))) => return Error(ReadFailure(ReadError(Io(Closed)))),
+        Error(ReadError(Io(Other(error)))) => {
+            return Error(ReadFailure(ReadError(Io(Other(error)))))
+        },
+        Error(ReadError(Io(NoSpace))) => return Error(ReadFailure(ReadError(Io(NoSpace)))),
+        Error(ReadError(NotUtf8)) => return Error(ReadFailure(ReadError(NotUtf8))),
+        Error(TooLarge(limit)) => return Error(ReadFailure(TooLarge(limit))),
         Ok(()) => {},
     }
     let record: Record = std.codec.decode(std.codec.of(), raw) ?=> |_| BadRecord

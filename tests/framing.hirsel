@@ -318,7 +318,7 @@ fn exchange(b: Bench, raw: Bytes, cut: bool) -> Option[Bytes] waits {
                 Ok(n) if n > 0 => {
                     at += n
                 },
-                _ => break,
+                Ok(..) | Error(..) => break,
             }
         }
     }
@@ -330,7 +330,20 @@ fn exchange(b: Bench, raw: Bytes, cut: bool) -> Option[Bytes] waits {
         let room = list.capacity(wire) - list.len(wire)
         match host.recv_bounded(mut input, mut wire, room, until) {
             Ok(0) | Error(Reset) => return Some(take wire),
-            Error(_) => return None,
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | TimedOut
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => return None,
             Ok(_) => {},
         }
     }
@@ -941,7 +954,7 @@ fn through(mut input: ReadHalf, tail: Bytes, until: Until) -> Bytes waits {
         let room = list.capacity(wire) - list.len(wire)
         match host.recv_bounded(mut input, mut wire, room, until) {
             Ok(n) if n != 0 => {},
-            _ => fail("incomplete exchange: \(text(wire))"),
+            Ok(..) | Error(..) => fail("incomplete exchange: \(text(wire))"),
         }
     }
     take wire
@@ -951,7 +964,22 @@ fn closed(mut input: ReadHalf, until: Until) waits {
     let mut wire: Bytes = list.with_capacity(128)
     match host.recv_bounded(mut input, mut wire, 128, until) {
         Ok(0) | Error(Reset) => {},
-        _ => fail("upstream still live or reused: \(text(wire))"),
+        Ok(..)
+            | Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | TimedOut
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            ) => fail("upstream still live or reused: \(text(wire))"),
     }
 }
 

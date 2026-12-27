@@ -23,7 +23,20 @@ pub fn accept_wake(take job: Control) waits {
             Error(Exhausted) => {
                 host.sleep_until(c, clock.deadline_after_ms(host.mono_ns(c), 50))
             },
-            Error(_) => break,
+            Error(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | TimedOut
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | NoSpace,
+            ) => break,
         }
     }
     post(events, ServingEnded)
@@ -264,6 +277,10 @@ fn serve(
     let _ = std.task.cancel_join(take ledger)
     match (failure, public_exit, private_exit) {
         (false, Ok(Ok(())), Ok(Ok(()))) => Ok(()),
-        _ => Error(Binding("a serving supervisor failed")),
+        (
+            _,
+            Ok(Ok(..) | Error(..)) | Error(..),
+            Ok(Ok(..) | Error(..)) | Error(..)
+        ) => Error(Binding("a serving supervisor failed")),
     }
 }

@@ -92,7 +92,7 @@ fn admission_slots_follow_order_and_ownership(c: Clock, tasks: Tasks) -> Result[
     assert(
         match limited {
             Limited(wait) => wait > 0,
-            _ => false
+            front_rate.Admit | front_rate.Busy | front_rate.Unavailable => false
         },
     )
     complete(own)

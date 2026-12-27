@@ -247,11 +247,16 @@ fn outgoing_headers(
         cacheable: get || head,
         private: match route.cache {
             NoStore => false,
-            _ => credentialed || configured_private(req, plan.cache),
+            front_v1.Relay
+                | front_v1.Constant(..)
+                | front_v1.AssetValidators => credentialed || configured_private(req, plan.cache),
         },
         path: match route.cache {
             Relay if list.len(plan.cache.overrides) != 0 => std.http.copy_bytes(std.http.path(req)),
-            _ => list.new(),
+            front_v1.Relay
+                | front_v1.NoStore
+                | front_v1.Constant(..)
+                | front_v1.AssetValidators => list.new(),
         },
         coding: take coding,
     )
@@ -264,7 +269,49 @@ fn stale(error: std.http_client.Error, conn: std.http_client.Connection) -> bool
     }
     match error {
         Write(Reset) | Receive(Reset) | MalformedHead | PrematureEof => true,
-        _ => false,
+        std.http_client.InvalidRequest
+            | std.http_client.State
+            | std.http_client.NoSpace
+            | std.http_client.Connect(..)
+            | std.http_client.Write(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | TimedOut
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            )
+            | std.http_client.Receive(
+                Denied
+                    | Refused
+                    | Unreachable
+                    | InUse
+                    | Reset
+                    | TimedOut
+                    | Aborted
+                    | Other(..)
+                    | Tls(..)
+                    | BoundNotListening(..)
+                    | Oversize(..)
+                    | Exhausted
+                    | NoSpace,
+            )
+            | std.http_client.MalformedHead
+            | std.http_client.UnsupportedSwitch
+            | std.http_client.BodyFraming
+            | std.http_client.TooLarge
+            | std.http_client.TargetTooLarge
+            | std.http_client.FieldsTooLarge
+            | std.http_client.Deadline
+            | std.http_client.Cancelled
+            | std.http_client.PrematureEof => false,
     }
 }
 
@@ -312,7 +359,9 @@ fn exchange(
         } else {
             match std.http.request_framing(req) {
                 Empty | ContentLength(0) => {},
-                _ => return Ok(box.new(
+                std.http.ContentLength(..)
+                    | std.http.Chunked
+                    | std.http.CloseDelimited => return Ok(box.new(
                     std.http.relay_upload(
                         mut body,
                         box.unbox(take upstream),
@@ -361,7 +410,7 @@ fn finish(
     }
     let length = match frame {
         ContentLength(n) => Some(n),
-        _ => if asked.head {
+        std.http.Empty | std.http.Chunked | std.http.CloseDelimited => if asked.head {
             advertised
         } else {
             None
@@ -371,7 +420,7 @@ fn finish(
     let facts = origin.facts
     let prepared = match route.cache {
         NoStore => option.is_none(route.gzip),
-        _ => false,
+        front_v1.Relay | front_v1.Constant(..) | front_v1.AssetValidators => false,
     }
     let (coding, fields) = if prepared {
         let Origin(fields: take fields, ..) = take origin
@@ -750,14 +799,19 @@ fn cache_fields(
     let status = origin.status
     let blocked = match policy {
         NoStore => true,
-        _ => asked.private
+        front_v1.Relay
+            | front_v1.Constant(..)
+            | front_v1.AssetValidators => asked.private
             || !asked.cacheable
             || (status != 200 && status != 206 && status != 304)
             || private_fields(origin.fields, cache),
     }
     let override = match policy {
         Relay if !blocked => override_value(asked.path, origin.fields, cache),
-        _ => None,
+        front_v1.Relay
+            | front_v1.NoStore
+            | front_v1.Constant(..)
+            | front_v1.AssetValidators => None,
     }
     let keep = !blocked
         && match policy {

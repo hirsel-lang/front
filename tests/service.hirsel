@@ -13,7 +13,43 @@ fn serve_wake(mut s: Served[NetOp], accept: bool, r: NetReply) -> bool waits {
     let expected = match provide.net_op(call) {
         ListenUnix(..) => !accept,
         AcceptUnix(listener: l) => accept && l == 5,
-        _ => false,
+        Connect(..)
+            | Resolve(..)
+            | Listen(..)
+            | Accept(..)
+            | Recv(..)
+            | Send(..)
+            | Handshake(..)
+            | SendSecret(..)
+            | Released(..)
+            | ConnectUnix(..)
+            | OpenDatagram
+            | BindDatagram(..)
+            | ConnectDatagram(..)
+            | SendDatagram(..)
+            | SendTo(..)
+            | RecvDatagram(..)
+            | Ready(..)
+            | LocalAddr(..)
+            | PeerAddr(..)
+            | UdpOpen(..)
+            | UdpBind(..)
+            | UdpRecv(..)
+            | UdpSend(..)
+            | UdpLocal(..)
+            | Hello(..)
+            | Serve(..)
+            | Verify(..)
+            | UdpTryRecv(..)
+            | Present(..)
+            | ConnectWith(..)
+            | ListenWith(..)
+            | TcpSetOption(..)
+            | TcpQuickAck(..)
+            | TcpOptions(..)
+            | TcpInfo(..)
+            | RecvStamped(..)
+            | SendStamped(..) => false,
     }
     let reply = if expected {
         r
@@ -43,7 +79,7 @@ fn exhausted_accept_keeps_taking_wakes(c: Clock, tasks: Tasks) -> Result[(), Str
                     let _ = take reply
                     true
                 },
-                _ => false,
+                main.Stop | main.ServingEnded => false,
             },
             Error(_) => false,
         }

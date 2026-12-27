@@ -390,7 +390,7 @@ fn check_intakes(cfg: Config, mut c: std.data.Check[Config]) {
             RestrictedConnector(field, pending_heads) => {
                 let unix = match intake.listener {
                     Unix(..) => true,
-                    _ => false,
+                    TcpPair(..) => false,
                 }
                 if !unix {
                     std.data.issue(
@@ -723,7 +723,7 @@ fn header_value(value: String) -> bool noalloc {
 fn cache_value(cache: Cache) -> bool noalloc {
     match cache {
         Constant(value) => header_value(value),
-        _ => true,
+        Relay | NoStore | AssetValidators => true,
     }
 }
 
@@ -1063,7 +1063,7 @@ fn check_route(
                         && (
                             match pp {
                                 Pattern(s) => string.ends_with(s, "...}"),
-                                _ => false,
+                                Exact(..) => false,
                             }
                         )
                 }
@@ -1100,7 +1100,10 @@ fn check_route(
 fn same_proxy(x: Action, y: Action) -> bool noalloc {
     match (view x, view y) {
         (Proxy(upstream: a, ..), Proxy(upstream: b, ..)) => a == b,
-        _ => false,
+        (
+            Proxy(..) | Refuse(..) | Assets(..) | File(..) | Sitemap(..),
+            Proxy(..) | Refuse(..) | Assets(..) | File(..) | Sitemap(..)
+        ) => false,
     }
 }
 

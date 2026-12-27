@@ -257,7 +257,7 @@ pub fn bind_rule(
         (Some(_), None) => {
             return Error(Binding("admission class \(name) gained an active cap after launch"))
         },
-        _ => {},
+        (None | Some(..), _) => {},
     }
     let client = option.unwrap(map.get(config.clients, class.client))
     Ok(Rule(

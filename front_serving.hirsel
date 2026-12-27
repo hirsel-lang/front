@@ -78,12 +78,20 @@ pub fn present(
         File(path) => match std.file.open(launch.files, path, Read) {
             Ok(_) => Ok(true),
             Error(NotFound) => Ok(false),
-            Error(error) => Error(ReadFailure(ReadError(Io(error)))),
+            Error(Denied) => Error(ReadFailure(ReadError(Io(Denied)))),
+            Error(Exists) => Error(ReadFailure(ReadError(Io(Exists)))),
+            Error(Closed) => Error(ReadFailure(ReadError(Io(Closed)))),
+            Error(Other(error)) => Error(ReadFailure(ReadError(Io(Other(error))))),
+            Error(NoSpace) => Error(ReadFailure(ReadError(Io(NoSpace)))),
         },
         AssetRoot(_) => match std.dir.entries(launch.asset_files, None) {
             Ok(_) => Ok(true),
             Error(NotFound) => Ok(false),
-            Error(error) => Error(ReadFailure(ReadError(Io(error)))),
+            Error(Denied) => Error(ReadFailure(ReadError(Io(Denied)))),
+            Error(Exists) => Error(ReadFailure(ReadError(Io(Exists)))),
+            Error(Closed) => Error(ReadFailure(ReadError(Io(Closed)))),
+            Error(Other(error)) => Error(ReadFailure(ReadError(Io(Other(error))))),
+            Error(NoSpace) => Error(ReadFailure(ReadError(Io(NoSpace)))),
         },
         Upstream(id, authority, port) => {
             let endpoint = front_plan.Endpoint(
@@ -126,7 +134,7 @@ pub fn bind(
                 true,
                 Some(name),
             ) => Some(arc.new(front_rate.bind_rule(name, plan.admission, launch.plan.admission)?)),
-            _ => None,
+            (_, None | Some(..)) => None,
         }
         list.push(mut rules, take rule)
     }
@@ -337,7 +345,9 @@ fn refusal(decision: front_rate.Decision) -> Result[std.http.Response, std.http.
             )?
             take limited
         },
-        _ => std.http.response(503, list.new(), false)?,
+        front_rate.Admit
+            | front_rate.Busy
+            | front_rate.Unavailable => std.http.response(503, list.new(), false)?,
     }
     front_proxy.no_store(mut response)?
     Ok(take response)
@@ -388,7 +398,7 @@ fn reply(
                 std.http.copy_bytes(b"Cache-Control"),
                 std.http.copy_bytes(string.as_bytes(value)),
             )?,
-            _ => {},
+            front_v1.Relay | front_v1.AssetValidators => {},
         }
     }
     Ok(Reply(take response))
@@ -529,7 +539,7 @@ fn connector(
 ) -> Result[Ip, u16] noalloc {
     match peer {
         UnixPeer => front_plan.connector_ip("cf-connecting-ip", raw, head),
-        _ => Error(400),
+        std.http.IpPeer(..) => Error(400),
     }
 }
 
