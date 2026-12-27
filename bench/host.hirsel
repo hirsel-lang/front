@@ -146,7 +146,7 @@ fn prepare(d: Dir) -> Result[(), String] waits {
 fn clean(d: Dir, path: String) -> Result[(), String] waits {
     match std.file.remove(d, path) {
         Ok(()) | Error(NotFound) => Ok(()),
-        Error(_) => Error("cannot remove \(path)"),
+        Error(Denied | Exists | Closed | Other(..) | NoSpace) => Error("cannot remove \(path)"),
     }
 }
 

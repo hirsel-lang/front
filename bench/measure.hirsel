@@ -375,7 +375,7 @@ fn profile(h: Host, peer: String, mode: String, mut values: Results) -> Result[(
                     return Error("interrupted perf stat")
                 }
             },
-            _ => return Error("\(mode) failed"),
+            Ok(..) | Error(..) => return Error("\(mode) failed"),
         }
         if mode == "record" {
             let report = run(
