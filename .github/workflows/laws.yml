@@ -52,4 +52,9 @@ jobs:
         hirsel.ai/front@1/reload_laws/recovery_refuses_corrupt_receipt_and_revoked_active
         hirsel.ai/front@1/reload_laws/stale_record_starts_a_new_lineage
         hirsel.ai/front@1/service_laws/exhausted_accept_keeps_taking_wakes
+        hirsel.ai/front@1/framing_laws/pool_retires_surplus_cancelled_and_old_leases
+        hirsel.ai/front@1/framing_laws/pooled_cache_policy_follows_each_response
+        hirsel.ai/front@1/framing_laws/reusable_only_between_complete_exchanges
+        hirsel.ai/front@1/front_rate/admission_slots_follow_order_and_ownership
+        hirsel.ai/front@1/front_rate/expiry_matches_a_full_scan_under_renewal_and_reuse
       floors: '{". --grant Clock --grant Tasks --grant Fs --grant Net": 26}'
