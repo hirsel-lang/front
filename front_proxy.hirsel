@@ -39,7 +39,7 @@ pub fn endpoints(
                 prefix: address.ip,
                 bits: 32,
                 ports: (endpoint.port, endpoint.port),
-                reach: Any,
+                except: [],
             ),
         )
         let narrowed = net.narrow(n, rules) ?=> |_| Binding("invalid upstream network grant")
@@ -335,7 +335,13 @@ fn exchange(
         let mut upstream = match replace(mut saved, None) {
             Some(take conn) => take conn,
             None => {
-                let _ = std.http_client.preflight(endpoint.authority, outgoing, false) ?=> Upstream
+                let _ = std.http_client.preflight(
+                    endpoint.authority,
+                    outgoing,
+                    false,
+                    std.http_client.request_limits(),
+                )
+                    ?=> Upstream
                 front_pool.open(
                     pool,
                     endpoint.net,

@@ -18,7 +18,7 @@ type Dial: send {
 }
 
 const DIAL_BYTES: u64 = 2 * std.http1.HEAD_MAX
-    + std.http_client.HEAD_BYTES
+    + std.http_client.request_limits().head_max
     + bytes[std.http_client.Connection]
     + 256
 
