@@ -18,7 +18,7 @@ fn is_original(host: String) -> bool noalloc {
     host == "pkg.hirsel.ai"
 }
 
-fn config(files: Dir, host: String) -> Bytes waits {
+fn config(files: Dir, host: String) -> Bytes {
     let mut raw = string.new()
     result
         .unwrap(std.file.read_string_bounded(
@@ -34,13 +34,13 @@ fn config(files: Dir, host: String) -> Bytes waits {
     string.into_bytes(take new)
 }
 
-fn store(files: Dir, snapshot: Bytes) -> String waits {
+fn store(files: Dir, snapshot: Bytes) -> String {
     let plan = result.unwrap(front_plan.compile(snapshot))
     result.unwrap(std.file.replace(files, "bundle-\(plan.digest).hdata", snapshot))
     string.from(plan.digest)
 }
 
-fn ask(rate: front_rate.Handle, rule: Arc[front_rate.Rule], ip: Ip) -> front_rate.Decision waits {
+fn ask(rate: front_rate.Handle, rule: Arc[front_rate.Rule], ip: Ip) -> front_rate.Decision {
     let mut leaseless: Option[front_rate.Lease] = None
     let (decision, take _credit) = front_rate.admit(rate, rule, ip, mut leaseless)
     decision
@@ -59,7 +59,7 @@ fn receipt[G: shareable + send](coord: front_reload.Coordinator[G], epoch: u64, 
 }
 
 @test
-fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result[(), String] waits {
+fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result[(), String] {
     let mut name = string.with_capacity(64)
     string.push(mut name, "front-reload-")
     let state = result.unwrap(host.mkdtemp(base, mut name))
@@ -278,7 +278,7 @@ fn generations_refuse_stale_invalid_and_overlap(files: Dir, base: Dir) -> Result
 fn recovery_refuses_corrupt_receipt_and_revoked_active(
     files: Dir,
     base: Dir,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(64)
     string.push(mut name, "front-recovery-")
     let state = result.unwrap(host.mkdtemp(base, mut name))
@@ -356,7 +356,7 @@ fn debt_outlives_generation_and_bucket_resize(
     base: Dir,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut name = string.with_capacity(64)
     string.push(mut name, "front-rate-")
     let state = result.unwrap(host.mkdtemp(base, mut name))
@@ -423,18 +423,18 @@ fn start(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[front_reload.Coordinator[front_serving.Serving], front_reload.ReloadError] waits {
+) -> Result[front_reload.Coordinator[front_serving.Serving], front_reload.ReloadError] {
     let plan = result.unwrap(front_plan.compile(baseline))
     let launch = front_serving.make_launch(take plan, deploy, deploy, n, c, tasks)?
     front_reload.open(
         state,
         baseline,
-        fn(input: front_reload.Input) -> Result[bool, front_reload.ReloadError] waits {
+        fn(input: front_reload.Input) -> Result[bool, front_reload.ReloadError] {
             front_serving.present(input, launch)
         },
         fn(
             take proposed: front_plan.Plan,
-        ) -> Result[front_reload.Staged[front_serving.Serving], front_reload.ReloadError] waits {
+        ) -> Result[front_reload.Staged[front_serving.Serving], front_reload.ReloadError] {
             front_serving.stage(take proposed, launch)
         },
     )
@@ -448,7 +448,7 @@ fn commit(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> u64 waits {
+) -> u64 {
     let plan = result.unwrap(front_plan.compile(baseline))
     let launch = result.unwrap(front_serving.make_launch(take plan, deploy, deploy, n, c, tasks))
     let staged: scoped[view] fn(
@@ -456,16 +456,16 @@ fn commit(
     ) -> Result[
         front_reload.Staged[front_serving.Serving],
         front_reload.ReloadError,
-    ] waits = fn(
+    ] = fn(
         take proposed: front_plan.Plan,
-    ) -> Result[front_reload.Staged[front_serving.Serving], front_reload.ReloadError] waits {
+    ) -> Result[front_reload.Staged[front_serving.Serving], front_reload.ReloadError] {
         front_serving.stage(take proposed, launch)
     }
     let mut coord = result
         .unwrap(front_reload.open(
         state,
         baseline,
-        fn(input: front_reload.Input) -> Result[bool, front_reload.ReloadError] waits {
+        fn(input: front_reload.Input) -> Result[bool, front_reload.ReloadError] {
             front_serving.present(input, launch)
         },
         staged,
@@ -494,7 +494,7 @@ fn stale_record_starts_a_new_lineage(
     base: Dir,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let (n, served) = provide.net(bytes 256)
     let mut name = string.with_capacity(64)
     string.push(mut name, "front-lineage-")

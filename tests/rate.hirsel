@@ -17,13 +17,13 @@ fn policy(cap: u64, burst: u64) -> front_v1.Admission {
 
 type Attempt = (Decision, Option[std.http.SendCredit], Handle)
 
-fn pending(take own: Handle, take rule: Arc[Rule], ip: Ip) -> Attempt waits noalloc {
+fn pending(take own: Handle, take rule: Arc[Rule], ip: Ip) -> Attempt noalloc {
     let mut lease: Option[Lease] = None
     let (decision, take credit) = admit(own, rule, ip, mut lease)
     (decision, take credit, take own)
 }
 
-fn expect(own: Handle, rule: Arc[Rule], ip: Ip, want: Decision) waits {
+fn expect(own: Handle, rule: Arc[Rule], ip: Ip, want: Decision) {
     let mut lease: Option[Lease] = None
     let (decision, take credit) = result.unwrap(
         bound bytes 0 {
@@ -35,7 +35,7 @@ fn expect(own: Handle, rule: Arc[Rule], ip: Ip, want: Decision) waits {
 }
 
 @test
-fn admission_slots_follow_order_and_ownership(c: Clock, tasks: Tasks) -> Result[(), String] waits {
+fn admission_slots_follow_order_and_ownership(c: Clock, tasks: Tasks) -> Result[(), String] {
     let launch = policy(2, 1)
     let (rate, take owner) = result.unwrap(start(launch, 4, c, tasks))
     let current = latest.new(arc.new(result.unwrap(bind_rule("work", launch, launch))))
@@ -103,13 +103,13 @@ fn admission_slots_follow_order_and_ownership(c: Clock, tasks: Tasks) -> Result[
 
     let waiting = handle(channel.sender(gate), None)
     let mut loan = unarmed(rate)
-    result.unwrap(channel.try_send(gate, Release(0, b)))
+    let (to, _back): (Sender[Reply], Receiver[Reply]) = channel.new(1)
+    let queued = Request(rule: arc.share(before), ip: b, lease: None, reply: take to)
+    result.unwrap(channel.try_send(gate, take queued))
     let (full, take no_credit) = admit(waiting, before, b, mut loan)
     assert(full == Unavailable && option.is_some(loan) && option.is_none(no_credit))
-    let Release(0, seen) = result.unwrap(channel.receive(inbox)) else {
-        fail("admission displaced a queued release")
-    }
-    assert(seen == b)
+    let front = result.unwrap(channel.receive(inbox))
+    assert(front.ip == b)
     let third = V4(192, 0, 2, 3)
     let cancelled = task.spawn(
         tasks,

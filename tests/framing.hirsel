@@ -31,7 +31,7 @@ fn control(wire: Bytes) -> bool {
         && ends_with(wire, b"\r\n\r\n")
 }
 
-fn origin(take job: Origin) waits {
+fn origin(take job: Origin) {
     let Origin(listener: take accepting, scripts: take scripts, seen: take seen, until) = take job
     let mut listener = take accepting
     while let Ok((take socket, _)) = host.accept(mut listener, until) {
@@ -91,7 +91,7 @@ fn proxied(
     _region: Region,
     mut out: std.http.Responder,
     ctx: Context,
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let state = view ctx.shared
     front_proxy.relay(req, mut out, state.plan, 0, state.endpoint, state.limits, ctx.pool)
 }
@@ -166,7 +166,7 @@ type Server: send {
     stop: Receiver[u64],
 }
 
-fn serve(take job: Server) waits {
+fn serve(take job: Server) {
     let Server(listener: take listener, clock, tasks, state: take state, stop: take stop) = take job
     let (errors, _) = provide.stderr(bytes 0, None)
     let mut listeners: List[Listener] = list.with_capacity(1)
@@ -203,7 +203,7 @@ fn serve(take job: Server) waits {
                 retire: None,
             )
         },
-        fn(ctx: Context, end: std.http.RequestEnd) waits {
+        fn(ctx: Context, end: std.http.RequestEnd) {
             front_pool.complete(ctx.pool, end)
         },
         fn(_r: ()) -> bool {
@@ -236,7 +236,7 @@ fn front(
     tasks: Tasks,
     up_address: Addr,
     take policy: front_v1.Cache,
-) -> (Task[()], Addr, Sender[u64]) waits {
+) -> (Task[()], Addr, Sender[u64]) {
     let (take listener, address) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let (stop, stopped): (Sender[u64], Receiver[u64]) = channel.new(1)
     let server = task.spawn(
@@ -268,7 +268,7 @@ fn front(
     (take server, address, take stop)
 }
 
-fn bench(n: Net, c: Clock, tasks: Tasks) -> Bench waits {
+fn bench(n: Net, c: Clock, tasks: Tasks) -> Bench {
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 60000))
     let (take up, up_address) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let (scripts, script): (Sender[Script], Receiver[Script]) = channel.new(4)
@@ -292,21 +292,21 @@ fn bench(n: Net, c: Clock, tasks: Tasks) -> Bench waits {
     )
 }
 
-fn finish(take b: Bench) waits {
+fn finish(take b: Bench) {
     let Bench(clock, server: take server, stop: take stop, origin: take up, ..) = take b
     result.unwrap(channel.send(stop, host.mono_ns(clock)))
     result.unwrap(task.join(take server))
     let _ = std.task.cancel_join(take up)
 }
 
-fn expect(b: Bench, until: Bytes, reply: Bytes, hold: bool) waits {
+fn expect(b: Bench, until: Bytes, reply: Bytes, hold: bool) {
     let script = Script(until: std.http.copy_bytes(until), reply: std.http.copy_bytes(reply), hold)
     result.unwrap(channel.send(b.scripts, take script))
 }
 
 // Sends raw, optionally ends the client's direction, and reads until Front closes. None
 // when Front keeps the connection open.
-fn exchange(b: Bench, raw: Bytes, cut: bool) -> Option[Bytes] waits {
+fn exchange(b: Bench, raw: Bytes, cut: bool) -> Option[Bytes] {
     let until = At(b.clock, clock.deadline_after_ms(host.mono_ns(b.clock), 8000))
     let (take from, take to) = net.split(result.unwrap(host.connect(b.net, b.address, until)))
     let mut input = take from
@@ -351,7 +351,7 @@ fn exchange(b: Bench, raw: Bytes, cut: bool) -> Option[Bytes] waits {
 
 /// Every upstream connection opened before this call, as the bytes each received. The
 /// upstream takes connections in order, so the control request is recorded last.
-fn settled(b: Bench) -> List[Bytes] waits {
+fn settled(b: Bench) -> List[Bytes] {
     let ask = b"GET /control HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"
     let answer = option.unwrap(exchange(b, ask, false))
     if status(answer) != 200 {
@@ -419,7 +419,7 @@ fn ambiguous_framing_never_reaches_the_upstream(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let b = bench(n, c, tasks)
     let fields: List[
         Bytes,
@@ -509,7 +509,7 @@ fn broken_uploads_never_look_complete_upstream(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let b = bench(n, c, tasks)
     let broken: List[
         Bytes,
@@ -548,7 +548,7 @@ fn upload(field: String, body: Bytes) -> Bytes {
     take raw
 }
 
-fn uncompleted(b: Bench, raw: Bytes, what: Bytes, last: Bytes) waits {
+fn uncompleted(b: Bench, raw: Bytes, what: Bytes, last: Bytes) {
     let Some(wire) = exchange(b, raw, true) else {
         fail("the connection stayed open after \(text(what))")
     }
@@ -570,7 +570,7 @@ fn slow_and_large_uploads_arrive_exactly(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let b = bench(n, c, tasks)
     let mut inner: Bytes = b"0\r\n\r\n"
     list.append(mut inner, string.as_bytes(SMUGGLED))
@@ -623,7 +623,7 @@ fn hex(n: u64) -> String {
     "\(n:x)"
 }
 
-fn trickle(b: Bench, raw: Bytes) -> Bytes waits {
+fn trickle(b: Bench, raw: Bytes) -> Bytes {
     let until = At(b.clock, clock.deadline_after_ms(host.mono_ns(b.clock), 8000))
     let (take from, take to) = net.split(result.unwrap(host.connect(b.net, b.address, until)))
     let mut input = take from
@@ -715,7 +715,7 @@ fn upstream_failures_before_the_head_are_gateway_errors(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let b = bench(n, c, tasks)
     let cases: List[
         (Bytes, bool, u16),
@@ -757,7 +757,7 @@ fn upstream_failures_after_the_head_cut_the_reply(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let b = bench(n, c, tasks)
     let cases: List[
         (Bytes, bool),
@@ -800,7 +800,7 @@ fn surplus_upstream_bytes_never_answer_the_next_request(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let b = bench(n, c, tasks)
     let stray = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil"
     let cases: List[
@@ -851,7 +851,7 @@ fn load_body(client: u64, i: u64) -> Bytes {
 }
 
 /// One kept connection: each reply must be the echo of the request before it.
-fn load_client(take job: Load) -> u64 waits {
+fn load_client(take job: Load) -> u64 {
     let Load(net: n, clock: c, address, client) = take job
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 30000))
     let (take from, take to) = net.split(result.unwrap(host.connect(n, address, until)))
@@ -881,7 +881,7 @@ fn load_client(take job: Load) -> u64 waits {
     answered
 }
 
-fn send_all(mut w: WriteHalf, data: Bytes, until: Until) waits {
+fn send_all(mut w: WriteHalf, data: Bytes, until: Until) {
     let mut at = 0u64
     while at < list.len(data) {
         at += result.unwrap(host.send_pair(mut w, list.slice(data, at, list.len(data)), b"", until))
@@ -889,7 +889,7 @@ fn send_all(mut w: WriteHalf, data: Bytes, until: Until) waits {
 }
 
 /// Echoes the body of one request, after its framing.
-fn echo(take job: (Socket, Until)) waits {
+fn echo(take job: (Socket, Until)) {
     let (take socket, until) = take job
     let (take from, take to) = net.split(take socket)
     let mut input = take from
@@ -909,7 +909,7 @@ fn echo(take job: (Socket, Until)) waits {
     send_all(mut output, raw, until)
 }
 
-fn echo_origin(take job: (Listener, Tasks, Until)) waits {
+fn echo_origin(take job: (Listener, Tasks, Until)) {
     let (take accepting, tasks, until) = take job
     let mut listener = take accepting
     let mut workers: List[Task[()]] = list.new()
@@ -925,7 +925,7 @@ fn concurrent_uploads_get_their_own_replies(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 60000))
     let (take up, up_address) = result.unwrap(host.listen(n, std.net.localhost(0), 64))
     let up_task = task.spawn(tasks, bytes 16777216, (take up, tasks, until), echo_origin)
@@ -948,7 +948,7 @@ fn concurrent_uploads_get_their_own_replies(
     Ok(())
 }
 
-fn through(mut input: ReadHalf, tail: Bytes, until: Until) -> Bytes waits {
+fn through(mut input: ReadHalf, tail: Bytes, until: Until) -> Bytes {
     let mut wire: Bytes = list.with_capacity(8192)
     while !ends_with(wire, tail) {
         let room = list.capacity(wire) - list.len(wire)
@@ -960,7 +960,7 @@ fn through(mut input: ReadHalf, tail: Bytes, until: Until) -> Bytes waits {
     take wire
 }
 
-fn closed(mut input: ReadHalf, until: Until) waits {
+fn closed(mut input: ReadHalf, until: Until) {
     let mut wire: Bytes = list.with_capacity(128)
     match host.recv_bounded(mut input, mut wire, 128, until) {
         Ok(0) | Error(Reset) => {},
@@ -988,7 +988,7 @@ fn reusable_only_between_complete_exchanges(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 15000))
     let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let mut listener = take accepting
@@ -1117,7 +1117,7 @@ fn pooled_cache_policy_follows_each_response(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 5000))
     let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 2))
     let mut listener = take accepting
@@ -1166,7 +1166,7 @@ fn answered_pair(
     mut listener: Listener,
     addr: Addr,
     deadline: u64,
-) -> (front_pool.Upstream, Peer) waits {
+) -> (front_pool.Upstream, Peer) {
     let request = std.http_client.Request(
         method: "GET",
         target: "/",
@@ -1190,7 +1190,7 @@ fn idle_pair(
     mut listener: Listener,
     addr: Addr,
     deadline: u64,
-) -> (front_pool.Upstream, Peer) waits {
+) -> (front_pool.Upstream, Peer) {
     let (take connected, take peer) = answered_pair(n, c, mut listener, addr, deadline)
     let mut lease = take connected
     let mut body: Bytes = list.with_capacity(3)
@@ -1204,7 +1204,7 @@ fn pool_retires_surplus_cancelled_and_old_leases(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let deadline = clock.deadline_after_ms(host.mono_ns(c), 15000)
     let until = At(c, deadline)
     let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 64))

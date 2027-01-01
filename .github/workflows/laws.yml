@@ -57,4 +57,5 @@ jobs:
         hirsel.ai/front@1/framing_laws/reusable_only_between_complete_exchanges
         hirsel.ai/front@1/front_rate/admission_slots_follow_order_and_ownership
         hirsel.ai/front@1/front_rate/expiry_matches_a_full_scan_under_renewal_and_reuse
+        hirsel.ai/front@1/front_rate/each_grant_returns_one_slot_even_on_abandonment
       floors: '{". --grant Clock --grant Tasks --grant Fs --grant Net": 26}'

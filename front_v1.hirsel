@@ -1102,7 +1102,7 @@ fn same_proxy(x: Action, y: Action) -> bool noalloc {
         (Proxy(upstream: a, ..), Proxy(upstream: b, ..)) => a == b,
         (
             Proxy(..) | Refuse(..) | Assets(..) | File(..) | Sitemap(..),
-            Proxy(..) | Refuse(..) | Assets(..) | File(..) | Sitemap(..)
+            Proxy(..) | Refuse(..) | Assets(..) | File(..) | Sitemap(..),
         ) => false,
     }
 }

@@ -2,7 +2,6 @@ pkg_v1.Package(
     name: "hirsel.ai/front",
     version: "1.0.0",
     min_hirsel: "0.6.0",
-    charge: ChargeV1,
     sources: [
         ("front_v1.hirsel", "front_v1"),
         ("front_plan.hirsel", "front_plan"),
@@ -21,7 +20,7 @@ pkg_v1.Package(
             Published(
                 package: "hirsel.ai/assets",
                 major: 1,
-                root: "sha256:40b4949defc97de96b37b7506ba9ed9a5c06fb5da294089a4614be765ef6f89c",
+                root: "sha256:f5da0c519afbcc12c50f54996ca097aef4084dd4241a01f3c4681bb14fd367b4",
                 locator: Store,
                 authority: [Dir, Stderr],
             ),
@@ -35,12 +34,17 @@ pkg_v1.Package(
             ("tests/service.hirsel", "service_laws"),
             ("tests/credit.hirsel", "credit_laws"),
             ("tests/rate.hirsel", "front_rate"),
+            ("tests/leases.hirsel", "front_rate"),
             ("tests/coding.hirsel", "coding_laws"),
             ("tests/framing.hirsel", "framing_laws"),
         ],
         root_limit: Some(134217728),
         grants: [ReadOnlyDir("fixtures")],
         runs: [
+            (
+                "hirsel.ai/front@1/front_rate/each_grant_returns_one_slot_even_on_abandonment",
+                TestRun(grant_change: Some(ReplaceAll([Clock, Tasks]))),
+            ),
             (
                 "hirsel.ai/front@1/front_rate/admission_slots_follow_order_and_ownership",
                 TestRun(grant_change: Some(ReplaceAll([Clock, Tasks]))),

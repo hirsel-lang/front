@@ -1,4 +1,4 @@
-fn send_all(mut w: WriteHalf, data: Bytes, until: Until) waits {
+fn send_all(mut w: WriteHalf, data: Bytes, until: Until) {
     let end = list.len(data)
     let mut at = 0u64
     while at < end {
@@ -8,7 +8,7 @@ fn send_all(mut w: WriteHalf, data: Bytes, until: Until) waits {
     }
 }
 
-fn read_head(mut input: ReadHalf, until: Until) -> (Bytes, std.http1.Head) waits {
+fn read_head(mut input: ReadHalf, until: Until) -> (Bytes, std.http1.Head) {
     let mut wire: Bytes = list.with_capacity(8192)
     let mut head = std.http1.head()
     while std.http1.response(wire, mut head) == Partial {
@@ -18,7 +18,7 @@ fn read_head(mut input: ReadHalf, until: Until) -> (Bytes, std.http1.Head) waits
     (take wire, head)
 }
 
-fn read_exact(mut input: ReadHalf, mut wire: Bytes, want: u64, until: Until) waits {
+fn read_exact(mut input: ReadHalf, mut wire: Bytes, want: u64, until: Until) {
     while list.len(wire) < want {
         let room = list.capacity(wire) - list.len(wire)
         if result.unwrap(host.recv_bounded(mut input, mut wire, room, until)) == 0 {
@@ -57,7 +57,7 @@ fn test_rule(cap: u64) -> front_rate.Rule noalloc {
     )
 }
 
-fn gated_upstream(take job: (Listener, Sender[Sender[()]], Until)) waits {
+fn gated_upstream(take job: (Listener, Sender[Sender[()]], Until)) {
     let (take accepting, take gates, until) = take job
     let mut listener = take accepting
     while let Ok((take socket, _)) = host.accept(mut listener, until) {
@@ -96,7 +96,7 @@ fn gated_upstream(take job: (Listener, Sender[Sender[()]], Until)) waits {
     }
 }
 
-fn upstream_worker(take job: (Socket, Sender[Sender[()]], Until)) waits {
+fn upstream_worker(take job: (Socket, Sender[Sender[()]], Until)) {
     let (take socket, take gates, until) = take job
     let (take from, take to) = net.split(take socket)
     let mut input = take from
@@ -122,7 +122,7 @@ fn upstream_worker(take job: (Socket, Sender[Sender[()]], Until)) waits {
     let _ = host.send_pair(mut output, b"efgh", b"", until)
 }
 
-fn concurrent_upstream(take job: (Listener, Tasks, Sender[Sender[()]], Until)) waits {
+fn concurrent_upstream(take job: (Listener, Tasks, Sender[Sender[()]], Until)) {
     let (take accepting, tasks, take gates, until) = take job
     let mut listener = take accepting
     let mut workers: List[Task[()]] = list.new()
@@ -173,7 +173,7 @@ type GatedPull: send {
     step: u64,
 }
 
-fn gated_piece(mut g: GatedPull) -> Result[Option[std.stream.Piece], ()] waits {
+fn gated_piece(mut g: GatedPull) -> Result[Option[std.stream.Piece], ()] {
     g.step += 1
     if g.step == 1 {
         return Ok(Some(Made(std.http.copy_bytes(b"abcd"))))
@@ -206,7 +206,7 @@ fn drain_bytes(
     already: u64,
     total: u64,
     until: Until,
-) waits {
+) {
     let mut input = take from
     let mut received = already
     let mut scratch: Bytes = list.with_capacity(65536)
@@ -224,7 +224,7 @@ fn credit_handler(
     _scratch: Region,
     mut _body: std.http.Responder,
     selected: CreditHandled,
-) -> Result[std.http.Outcome, std.http.HandlerError] waits {
+) -> Result[std.http.Outcome, std.http.HandlerError] {
     let mut lease: Option[front_rate.Lease] = None
     let (
         decision,
@@ -246,8 +246,8 @@ fn credit_handler(
     } else if path == b"/measured" {
         let write: std.http.BodyWriter = fn(
             mut buf: Bytes,
-            flush: scoped fn(Bytes) -> bool waits,
-        ) -> bool waits {
+            flush: scoped fn(Bytes) -> bool,
+        ) -> bool {
             list.clear(mut buf)
             list.fill(mut buf, MEASURED_CHUNK, b'm')
             for _ in 0u64 .. MEASURED_CHUNKS {
@@ -259,7 +259,7 @@ fn credit_handler(
         }
         Reply(std.http.response_measured(code, MEASURED_BYTES, take write)?)
     } else if path == b"/fixed" {
-        let driver = fn(take seed: std.stream.Seed, take reader: Sender[std.stream.Read]) waits {
+        let driver = fn(take seed: std.stream.Seed, take reader: Sender[std.stream.Read]) {
             std.stream.produce_pieces(take seed, GatedPull(pull: take reader, step: 0), gated_piece)
         }
         Stream(
@@ -347,7 +347,7 @@ fn server_config() -> std.http.Config {
     take cfg
 }
 
-fn run_server(take job: ServerJob) waits {
+fn run_server(take job: ServerJob) {
     let ServerJob(
         listener: take listener,
         clock,
@@ -410,7 +410,7 @@ fn start_get(
     addr: Addr,
     path: String,
     until: Until,
-) -> (ReadHalf, WriteHalf, Bytes, std.http1.Head) waits {
+) -> (ReadHalf, WriteHalf, Bytes, std.http1.Head) {
     let (take from, take to) = net.split(result.unwrap(host.connect(n, addr, until)))
     let mut input = take from
     let mut output = take to
@@ -420,7 +420,7 @@ fn start_get(
     (take input, take output, take wire, head)
 }
 
-fn probe_status(n: Net, addr: Addr, until: Until) -> u16 waits {
+fn probe_status(n: Net, addr: Addr, until: Until) -> u16 {
     let (take from, take _out, take wire, head) = start_get(n, addr, string.from("/probe"), until)
     let mut input = take from
     let mut buf = take wire
@@ -430,7 +430,7 @@ fn probe_status(n: Net, addr: Addr, until: Until) -> u16 waits {
     head.status
 }
 
-fn wait_probe(n: Net, c: Clock, addr: Addr, want: u16, until: Until) -> bool waits {
+fn wait_probe(n: Net, c: Clock, addr: Addr, want: u16, until: Until) -> bool {
     let end = clock.deadline_after_ms(host.mono_ns(c), 2000)
     while host.mono_ns(c) < end {
         let code = probe_status(n, addr, until)
@@ -450,7 +450,7 @@ fn start_mid_body(
     path: String,
     want_status: u16,
     until: Until,
-) -> (ReadHalf, WriteHalf, Bytes, std.http1.Head) waits {
+) -> (ReadHalf, WriteHalf, Bytes, std.http1.Head) {
     let end = clock.deadline_after_ms(host.mono_ns(c), 2000)
     loop {
         let (take from, take to, take wire, head) = start_get(n, addr, string.from(path), until)
@@ -472,7 +472,7 @@ fn finish_mid_body(
     take wire: Bytes,
     head: std.http1.Head,
     until: Until,
-) waits {
+) {
     let mut input = take from
     let mut received = take wire
     read_exact(mut input, mut received, head.end + 8, until)
@@ -486,7 +486,7 @@ fn open_credit_server(
     take plans: Latest[CreditPlan],
     rate: front_rate.Handle,
     origin: Addr,
-) -> (Task[()], Addr, Receiver[std.stream.Read], Sender[u64]) waits {
+) -> (Task[()], Addr, Receiver[std.stream.Read], Sender[u64]) {
     let (take listener, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let (pull, pulls): (Sender[std.stream.Read], Receiver[std.stream.Read]) = channel.new(4)
     let (halt, stop): (Sender[u64], Receiver[u64]) = channel.new(1)
@@ -514,7 +514,7 @@ fn slow_sink_holds_send_credit_until_wire_settles(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 10000))
     let (take up_listener, origin) = result.unwrap(host.listen(n, std.net.localhost(0), 8))
     let (up_tx, up_gates): (Sender[Sender[()]], Receiver[Sender[()]]) = channel.new(8)
@@ -579,7 +579,7 @@ fn stream_fixed_and_relayed_hold_credit_until_wire_settles(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 10000))
     let (take up_listener, origin) = result.unwrap(host.listen(n, std.net.localhost(0), 4))
     let (up_tx, up_gates): (Sender[Sender[()]], Receiver[Sender[()]]) = channel.new(4)
@@ -643,7 +643,7 @@ fn reload_preserves_credits_and_cap_across_resize(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 10000))
     let (take up_listener, origin) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let (up_tx, up_gates): (Sender[Sender[()]], Receiver[Sender[()]]) = channel.new(16)

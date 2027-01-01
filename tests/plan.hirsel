@@ -1,4 +1,4 @@
-fn registry(files: Dir) -> front_plan.Plan waits {
+fn registry(files: Dir) -> front_plan.Plan {
     let mut snapshot: Bytes = list.new()
     result
         .unwrap(std.file.read_bounded(
@@ -30,7 +30,7 @@ fn refused(plan: front_plan.Plan, intake: u64, method: Bytes, path: Bytes, statu
 }
 
 @test
-fn registry_route_selection(files: Dir) -> Result[(), String] waits {
+fn registry_route_selection(files: Dir) -> Result[(), String] {
     expect_registry_routes(registry(files))
     let snapshot = registry_source(files)
     let reordered = reverse_routes(snapshot)
@@ -111,7 +111,7 @@ fn expect_registry_routes(plan: front_plan.Plan) {
 }
 
 @test
-fn registry_route_policies(files: Dir) -> Result[(), String] waits {
+fn registry_route_policies(files: Dir) -> Result[(), String] {
     let plan = registry(files)
     let home = view plan.routes[route(plan, 0, b"HEAD", b"/")]
     let Proxy(endpoint, failure: Unavailable(retry_after_s, finals, ..)) = home.action else {
@@ -159,7 +159,7 @@ fn visitor(
 }
 
 @test
-fn registry_connector_identity(files: Dir) -> Result[(), String] waits {
+fn registry_connector_identity(files: Dir) -> Result[(), String] {
     let plan = registry(files)
     let spoof = b"GET / HTTP/1.1\r\nHost: pkg.hirsel.ai\r\nCF-Connecting-IP: 192.0.2.1\r\n\r\n"
     assert(result.unwrap(visitor(plan, 0, UnixPeer, spoof)) == V4(192, 0, 2, 1))
@@ -204,7 +204,7 @@ fn with_replacement(snapshot: String, from: String, to: String) -> Bytes {
     string.into_bytes(take changed)
 }
 
-fn registry_source(files: Dir) -> String waits {
+fn registry_source(files: Dir) -> String {
     let mut snapshot = string.new()
     result
         .unwrap(std.file.read_string_bounded(
@@ -217,7 +217,7 @@ fn registry_source(files: Dir) -> String waits {
 }
 
 @test
-fn intake_relay_clocks(files: Dir) -> Result[(), String] waits {
+fn intake_relay_clocks(files: Dir) -> Result[(), String] {
     let snapshot = registry_source(files)
     let baseline = result.unwrap(front_plan.compile(string.as_bytes(snapshot)))
     let defaults = front_serving.limits(baseline.intakes[0])
@@ -239,7 +239,7 @@ fn intake_relay_clocks(files: Dir) -> Result[(), String] waits {
 }
 
 @test
-fn registry_compiler_rejects_bad_policy(files: Dir) -> Result[(), String] waits {
+fn registry_compiler_rejects_bad_policy(files: Dir) -> Result[(), String] {
     let snapshot = registry_source(files)
     for (
         from,
@@ -302,7 +302,7 @@ type Origin: send {
     stop: Receiver[u64],
 }
 
-fn serve_origin(take job: Origin) waits {
+fn serve_origin(take job: Origin) {
     let Origin(
         listener: take listener,
         clock,
@@ -331,7 +331,7 @@ fn serve_origin(take job: Origin) waits {
     )))
 }
 
-fn served(n: Net, address: Addr, raw: Bytes, until: Until) -> String waits {
+fn served(n: Net, address: Addr, raw: Bytes, until: Until) -> String {
     let (take from, take to) = net.split(result.unwrap(host.connect(n, address, until)))
     let mut input = take from
     let mut output = take to
@@ -351,7 +351,7 @@ fn served_requests_follow_the_plan(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let snapshot = registry_source(files)
     let plan = result
         .unwrap(front_plan
@@ -451,7 +451,7 @@ fn full_intake_is_refused_only_by_rate(
     n: Net,
     c: Clock,
     tasks: Tasks,
-) -> Result[(), String] waits {
+) -> Result[(), String] {
     let mut snapshot = registry_source(files)
     for (
         from,

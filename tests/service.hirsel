@@ -1,4 +1,4 @@
-fn wake_listener(take input: (Net, Clock, Sender[main.Event])) waits {
+fn wake_listener(take input: (Net, Clock, Sender[main.Event])) {
     let (n, c, take events) = take input
     let Ok(take listener) = host.listen_unix(n, ".", "wake.sock", 4) else {
         return
@@ -6,7 +6,7 @@ fn wake_listener(take input: (Net, Clock, Sender[main.Event])) waits {
     main.accept_wake(main.Control(listener: take listener, clock: c, events: take events))
 }
 
-fn serve_wake(mut s: Served[NetOp], accept: bool, r: NetReply) -> bool waits {
+fn serve_wake(mut s: Served[NetOp], accept: bool, r: NetReply) -> bool {
     let Some(take call) = provide.next(mut s) else {
         return false
     }
@@ -64,7 +64,7 @@ fn serve_wake(mut s: Served[NetOp], accept: bool, r: NetReply) -> bool waits {
 // Exhausted accept the wake listener accepts again and the next peer still
 // queues a wake, rather than ending serving.
 @test
-fn exhausted_accept_keeps_taking_wakes(c: Clock, tasks: Tasks) -> Result[(), String] waits {
+fn exhausted_accept_keeps_taking_wakes(c: Clock, tasks: Tasks) -> Result[(), String] {
     let (n, s) = provide.net(bytes 256)
     let mut served = take s
     let (events, inbox): (Sender[main.Event], Receiver[main.Event]) = channel.new(4)
