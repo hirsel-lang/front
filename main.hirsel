@@ -62,17 +62,20 @@ fn summary(plan: front_plan.Plan) -> String {
             File(name, dir, path, ..) => "file \(name) grant=\(dir) path=\(path)",
             Sitemap(_) => "sitemap",
         }
-        let query = match route.query_name {
-            Some(name) => name,
-            None => "forbid",
+        let query = if let Some(name) = route.query_name {
+            name
+        } else {
+            "forbid"
         }
-        let max = match route.response_body_max {
-            Some(n) => "\(n)",
-            None => "unlimited",
+        let max = if let Some(n) = route.response_body_max {
+            "\(n)"
+        } else {
+            "unlimited"
         }
-        let admission = match route.admission {
-            Some(name) => name,
-            None => "-",
+        let admission = if let Some(name) = route.admission {
+            name
+        } else {
+            "-"
         }
         let methods = front_plan.allow(route.methods)
         let table = plan.tables[route.table].name

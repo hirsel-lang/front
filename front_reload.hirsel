@@ -203,21 +203,11 @@ fn persist(state: Dir, record: Record) -> Result[(), ReloadError] {
 
 fn read_record(state: Dir) -> Result[Option[Record], ReloadError] {
     let mut raw: Bytes = list.new()
-    match std.file.read_bounded(state, mut raw, STATE_FILE, RECORD_MAX) {
-        Error(ReadError(Io(NotFound))) => return Ok(None),
-        Error(ReadError(Io(Denied))) => return Error(ReadFailure(ReadError(Io(Denied)))),
-        Error(ReadError(Io(Exists))) => return Error(ReadFailure(ReadError(Io(Exists)))),
-        Error(ReadError(Io(Closed))) => return Error(ReadFailure(ReadError(Io(Closed)))),
-        Error(ReadError(Io(Other(error)))) => {
-            return Error(ReadFailure(ReadError(Io(Other(error)))))
-        },
-        Error(ReadError(Io(NoSpace))) => return Error(ReadFailure(ReadError(Io(NoSpace)))),
-        Error(ReadError(NotUtf8)) => return Error(ReadFailure(ReadError(NotUtf8))),
-        Error(ReadError(WrongKind(kind))) => {
-            return Error(ReadFailure(ReadError(WrongKind(kind))))
-        },
-        Error(TooLarge(limit)) => return Error(ReadFailure(TooLarge(limit))),
-        Ok(()) => {},
+    if let Error(take error) = std.file.read_bounded(state, mut raw, STATE_FILE, RECORD_MAX) {
+        if let ReadError(Io(NotFound)) = error {
+            return Ok(None)
+        }
+        return Error(ReadFailure(take error))
     }
     let record: Record = std.codec.decode(std.codec.of(), raw) ?=> |_| BadRecord
     if record.version != RECORD_VERSION
@@ -276,7 +266,7 @@ pub fn open[G: shareable + send](
         if built_from(existing, record.shape, present)? {
             record = take existing
             lineage = false
-        } else if existing.epoch == 18446744073709551615u64 {
+        } else if existing.epoch == int.U64_MAX {
             return Error(EpochExhausted)
         } else {
             record.epoch = existing.epoch + 1

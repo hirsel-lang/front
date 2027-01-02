@@ -24,13 +24,7 @@ fn negotiate(
     std.https.handshake(take socket, tls_server, until)
 }
 
-fn bridge(
-    take socket: Socket,
-    take tls_server: std.https.Server,
-    n: Net,
-    c: Clock,
-    t: Tasks,
-) {
+fn bridge(take socket: Socket, take tls_server: std.https.Server, n: Net, c: Clock, t: Tasks) {
     let handshake = task.spawn(
         t,
         bytes 262144,

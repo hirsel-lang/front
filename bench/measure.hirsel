@@ -34,14 +34,7 @@ fn tail(ns: List[u64], divisor: u64) -> u64 {
     ns[n - 1 - n / divisor]
 }
 
-fn load(
-    n: Net,
-    c: Clock,
-    take roots: Bytes,
-    take p: Probe,
-    count: u64,
-    until: u64,
-) -> Samples {
+fn load(n: Net, c: Clock, take roots: Bytes, take p: Probe, count: u64, until: u64) -> Samples {
     let mut pool: Option[Client] = None
     let mut data: Bytes = list.with_capacity(p.size + 16384)
     let mut result1 = Samples(ns: list.new(), failed: 0, accepts: 0)
@@ -123,7 +116,13 @@ fn reload(h: Host, peer: String, epoch: u64) -> Result[(), String] {
         "front" => {
             let body = swap(text(h.d, "baseline.hdata")?, "a.txt", "\(gen).txt")?
             let digest = std.sha256.hex(string.as_bytes(body))
-            let manifest = "{\"expected\":\"\(epoch)\",\"digest\":\"\(digest)\",\"rollback\":false}"
+            let mut jb = std.json.builder()
+            std.json.begin_object(mut jb)
+            std.json.builder_field_str(mut jb, "expected", "\(epoch)")
+            std.json.builder_field_str(mut jb, "digest", digest)
+            std.json.builder_field_bool(mut jb, "rollback", false)
+            std.json.end_object(mut jb)
+            let manifest = std.json.finish_builder(take jb)
             save(h.d, "state/reload.json", string.as_bytes(manifest))?
             let reply = wake(h, "reload.sock")?
             if reply != "ok \(epoch + 1)\n" {

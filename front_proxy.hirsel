@@ -118,7 +118,7 @@ pub fn relay(
     )
     let (take fields, take asked, closes) = outgoing_headers(req, plan, index)
     let bounds = RelayLimits(
-        response_max: option.unwrap_or(route.response_body_max, 18446744073709551615u64),
+        response_max: option.unwrap_or(route.response_body_max, int.U64_MAX),
         idle_ms: option.unwrap_or(limits.proxy_idle_ms, DEFAULT_PROXY_IDLE_MS),
         until,
         key: front_pool.Key(epoch: plan.epoch, slot: endpoint.slot),

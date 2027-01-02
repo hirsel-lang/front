@@ -216,9 +216,11 @@ pkg fn complete(own: Handle) {
     if channel.depth(own.incoming) == 0 {
         return
     }
-    let Reply(to: take reply, lease: take mut held, ..) = result.unwrap(
-        channel.try_receive(own.incoming),
-    )
+    let Reply(
+        to: take reply,
+        lease: take mut held,
+        ..,
+    ) = result.unwrap(channel.try_receive(own.incoming))
     if let Some(mut lease) = held {
         release(mut lease)
     }

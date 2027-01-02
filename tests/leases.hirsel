@@ -1,10 +1,4 @@
-fn check_lease(
-    rate: Handle,
-    rule: Arc[Rule],
-    ip: Ip,
-    mut held: Option[Lease],
-    expected: Decision,
-) {
+fn check_lease(rate: Handle, rule: Arc[Rule], ip: Ip, mut held: Option[Lease], expected: Decision) {
     let (actual, take credit) = result.unwrap(
         bound bytes 0 {
             admit(rate, rule, ip, mut held)

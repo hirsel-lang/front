@@ -91,9 +91,7 @@ fn await_stop(take input: (Process, Sender[Event])) {
     post(events, Stop)
 }
 
-fn listen(
-    take input: (front_serving.Server, Sender[Event]),
-) -> Result[(), std.http.ServeError] {
+fn listen(take input: (front_serving.Server, Sender[Event])) -> Result[(), std.http.ServeError] {
     let (take serving, take events) = take input
     let outcome = front_serving.run(take serving)
     post(events, ServingEnded)

@@ -18,10 +18,58 @@ type Origin: send {
     until: Until,
 }
 
+type SimLink: send {
+    port: Served[NetOp],
+    tasks: Tasks,
+    net: Net,
+    clock: Clock,
+    plan: std.sim.world.Plan,
+    config: std.sim.net.Config,
+}
+
+fn sim_clock(take initial: std.sim.world.World) {
+    std.sim.world.drive_until_cancelled(take initial)
+}
+
+fn sim_network(take link: SimLink) {
+    let SimLink(port: take port, tasks, net, clock, plan: take initial, config) = take link
+    let mut plan = take initial
+    let mut network = std.sim.net.new(config)
+    std.sim.net.set_source(mut network, V4(127, 0, 0, 1))
+    let _ = std.sim.net.serve(tasks, net, network, mut plan, clock, take port)
+}
+
+type SimWorld {
+    clock: Clock,
+    net: Net,
+    ticker: Task[()],
+    link: Task[()],
+}
+
+fn sim_world(tasks: Tasks) -> SimWorld {
+    let (take initial, clock) = std.sim.world.new(7, 0, 0)
+    let mut world = take initial
+    let plan = std.sim.world.detach(mut world)
+    let ticker = task.spawn(tasks, bytes 65536, take world, sim_clock)
+    let (n, take port) = provide.net(bytes 1048576)
+    let config = std.sim.net.Config(queue_bytes: 65536, fragment_bytes: 16384, latency_ns: 0)
+    let link = task.spawn(
+        tasks,
+        bytes 33554432,
+        SimLink(port: take port, tasks, net: n, clock, plan: take plan, config),
+        sim_network,
+    )
+    SimWorld(clock, net: n, ticker: take ticker, link: take link)
+}
+
+fn stop_sim(take world: SimWorld) {
+    let SimWorld(ticker: take ticker, link: take link, ..) = take world
+    let _ = std.task.cancel_join(take link)
+    let _ = std.task.cancel_join(take ticker)
+}
+
 fn ends_with(data: Bytes, end: Bytes) -> bool noalloc {
-    let n = list.len(data)
-    let k = list.len(end)
-    n >= k && list.slice(data, n - k, n) == end
+    std.list.ends_with(data, end)
 }
 
 fn control(wire: Bytes) -> bool {
@@ -48,16 +96,25 @@ fn origin(take job: Origin) {
             if !replied && (ends_with(wire, script.until) || control(wire)) {
                 replied = true
                 if let Some(mut half) = output {
-                    let _ = host.send_pair(
-                        mut half,
-                        if control(wire) {
-                            string.as_bytes(ANSWER)
-                        } else {
-                            script.reply
-                        },
-                        b"",
-                        until,
-                    )
+                    let payload = if control(wire) {
+                        string.into_bytes(ANSWER)
+                    } else {
+                        clone(script.reply)
+                    }
+                    let mut at = 0u64
+                    while at < list.len(payload) {
+                        match host.send_pair(
+                            mut half,
+                            list.slice(payload, at, list.len(payload)),
+                            b"",
+                            until,
+                        ) {
+                            Ok(n) if n > 0 => {
+                                at += n
+                            },
+                            Ok(..) | Error(..) => break,
+                        }
+                    }
                 }
                 if !script.hold || control(wire) {
                     output = None
@@ -219,6 +276,7 @@ fn serve(take job: Server) {
 }
 
 type Bench {
+    sim: SimWorld,
     net: Net,
     clock: Clock,
     address: Addr,
@@ -268,7 +326,10 @@ fn front(
     (take server, address, take stop)
 }
 
-fn bench(n: Net, c: Clock, tasks: Tasks) -> Bench {
+fn bench(tasks: Tasks) -> Bench {
+    let sim = sim_world(tasks)
+    let n = sim.net
+    let c = sim.clock
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 60000))
     let (take up, up_address) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let (scripts, script): (Sender[Script], Receiver[Script]) = channel.new(4)
@@ -281,6 +342,7 @@ fn bench(n: Net, c: Clock, tasks: Tasks) -> Bench {
     )
     let (take server, address, take stop) = front(n, c, tasks, up_address, Relay)
     Bench(
+        sim: take sim,
         net: n,
         clock: c,
         address: address,
@@ -293,10 +355,18 @@ fn bench(n: Net, c: Clock, tasks: Tasks) -> Bench {
 }
 
 fn finish(take b: Bench) {
-    let Bench(clock, server: take server, stop: take stop, origin: take up, ..) = take b
+    let Bench(
+        sim: take sim,
+        clock,
+        server: take server,
+        stop: take stop,
+        origin: take up,
+        ..,
+    ) = take b
     result.unwrap(channel.send(stop, host.mono_ns(clock)))
     result.unwrap(task.join(take server))
     let _ = std.task.cancel_join(take up)
+    stop_sim(take sim)
 }
 
 fn expect(b: Bench, until: Bytes, reply: Bytes, hold: bool) {
@@ -415,12 +485,8 @@ fn smuggling(version: String, field: Bytes, body: Bytes) -> Bytes {
 /// also let a recipient repair equal repeated lengths and a length beside chunked; Front
 /// refuses those too.
 @test
-fn ambiguous_framing_never_reaches_the_upstream(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
-    let b = bench(n, c, tasks)
+fn ambiguous_framing_never_reaches_the_upstream(tasks: Tasks) -> Result[(), String] {
+    let b = bench(tasks)
     let fields: List[
         Bytes,
     ] = [
@@ -505,12 +571,8 @@ fn ambiguous_framing_never_reaches_the_upstream(
 /// its framing says so, is not a complete request. The upstream may see a prefix, but never
 /// the last chunk or the declared length, and the client never sees a success.
 @test
-fn broken_uploads_never_look_complete_upstream(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
-    let b = bench(n, c, tasks)
+fn broken_uploads_never_look_complete_upstream(tasks: Tasks) -> Result[(), String] {
+    let b = bench(tasks)
     let broken: List[
         Bytes,
     ] = [
@@ -566,12 +628,8 @@ fn uncompleted(b: Bench, raw: Bytes, what: Bytes, last: Bytes) {
 /// An upload split into single bytes, and one far larger than a relay block, arrive whole
 /// and once. The bytes after the body that look like a request stay in the body.
 @test
-fn slow_and_large_uploads_arrive_exactly(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
-    let b = bench(n, c, tasks)
+fn slow_and_large_uploads_arrive_exactly(tasks: Tasks) -> Result[(), String] {
+    let b = bench(tasks)
     let mut inner: Bytes = b"0\r\n\r\n"
     list.append(mut inner, string.as_bytes(SMUGGLED))
     let size = list.len(inner)
@@ -711,12 +769,8 @@ fn dechunked(coded: Bytes) -> Option[Bytes] {
 /// one that stays silent past the route deadline gives one 504. RFC 9112 §6.3 makes a
 /// response with an unreadable length or transfer coding unusable as well.
 @test
-fn upstream_failures_before_the_head_are_gateway_errors(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
-    let b = bench(n, c, tasks)
+fn upstream_failures_before_the_head_are_gateway_errors(tasks: Tasks) -> Result[(), String] {
+    let b = bench(tasks)
     let cases: List[
         (Bytes, bool, u16),
     ] = [
@@ -753,12 +807,8 @@ fn upstream_failures_before_the_head_are_gateway_errors(
 /// only be reported by closing before the framing completes. There is no second status, and
 /// a chunked reply never gets its last chunk.
 @test
-fn upstream_failures_after_the_head_cut_the_reply(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
-    let b = bench(n, c, tasks)
+fn upstream_failures_after_the_head_cut_the_reply(tasks: Tasks) -> Result[(), String] {
+    let b = bench(tasks)
     let cases: List[
         (Bytes, bool),
     ] = [
@@ -796,12 +846,8 @@ fn upstream_failures_after_the_head_cut_the_reply(
 /// connection the next request gets its own reply. HEAD, 204 and 304 responses end at the
 /// head whatever length they state (RFC 9112 §6.3).
 @test
-fn surplus_upstream_bytes_never_answer_the_next_request(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
-    let b = bench(n, c, tasks)
+fn surplus_upstream_bytes_never_answer_the_next_request(tasks: Tasks) -> Result[(), String] {
+    let b = bench(tasks)
     let stray = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil"
     let cases: List[
         (String, String),
@@ -921,11 +967,10 @@ fn echo_origin(take job: (Listener, Tasks, Until)) {
 /// Eight kept connections with different bodies in flight at once: every client gets the
 /// echo of its own request and nothing of another's.
 @test
-fn concurrent_uploads_get_their_own_replies(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
+fn concurrent_uploads_get_their_own_replies(tasks: Tasks) -> Result[(), String] {
+    let sim = sim_world(tasks)
+    let n = sim.net
+    let c = sim.clock
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 60000))
     let (take up, up_address) = result.unwrap(host.listen(n, std.net.localhost(0), 64))
     let up_task = task.spawn(tasks, bytes 16777216, (take up, tasks, until), echo_origin)
@@ -944,6 +989,7 @@ fn concurrent_uploads_get_their_own_replies(
     result.unwrap(channel.send(stop, host.mono_ns(c)))
     result.unwrap(task.join(take server))
     let _ = std.task.cancel_join(take up_task)
+    stop_sim(take sim)
     assert(answered == LOAD_CLIENTS * LOAD_REQUESTS)
     Ok(())
 }
@@ -984,11 +1030,10 @@ fn closed(mut input: ReadHalf, until: Until) {
 }
 
 @test
-fn reusable_only_between_complete_exchanges(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
+fn reusable_only_between_complete_exchanges(tasks: Tasks) -> Result[(), String] {
+    let sim = sim_world(tasks)
+    let n = sim.net
+    let c = sim.clock
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 15000))
     let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 16))
     let mut listener = take accepting
@@ -1016,7 +1061,14 @@ fn reusable_only_between_complete_exchanges(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n",
             until,
         )
-        assert(status(through(mut client, b"2\r\nok\r\n0\r\n\r\n", until)) == 200)
+        let chunked = through(mut client, b"\r\n0\r\n\r\n", until)
+        assert(
+            status(chunked) == 200
+                && (
+                    ends_with(chunked, b"\r\n\r\n2\r\nok\r\n0\r\n\r\n")
+                        || ends_with(chunked, b"\r\n\r\n1\r\no\r\n1\r\nk\r\n0\r\n\r\n")
+                ),
+        )
         if end == "retry" {
             for size in [8191u64, 8192u64, 8193u64, 32767u64, 32768u64, 32769u64, 65539u64] {
                 send_all(mut output, raw, until)
@@ -1109,15 +1161,15 @@ fn reusable_only_between_complete_exchanges(
     closed(mut input, until)
     result.unwrap(channel.send(stop, host.mono_ns(c)))
     result.unwrap(task.join(take server))
+    stop_sim(take sim)
     Ok(())
 }
 
 @test
-fn pooled_cache_policy_follows_each_response(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
+fn pooled_cache_policy_follows_each_response(tasks: Tasks) -> Result[(), String] {
+    let sim = sim_world(tasks)
+    let n = sim.net
+    let c = sim.clock
     let until = At(c, clock.deadline_after_ms(host.mono_ns(c), 5000))
     let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 2))
     let mut listener = take accepting
@@ -1152,6 +1204,7 @@ fn pooled_cache_policy_follows_each_response(
     }
     result.unwrap(channel.send(stop, host.mono_ns(c)))
     result.unwrap(task.join(take server))
+    stop_sim(take sim)
     Ok(())
 }
 
@@ -1200,11 +1253,10 @@ fn idle_pair(
 }
 
 @test
-fn pool_retires_surplus_cancelled_and_old_leases(
-    n: Net,
-    c: Clock,
-    tasks: Tasks,
-) -> Result[(), String] {
+fn pool_retires_surplus_cancelled_and_old_leases(tasks: Tasks) -> Result[(), String] {
+    let sim = sim_world(tasks)
+    let n = sim.net
+    let c = sim.clock
     let deadline = clock.deadline_after_ms(host.mono_ns(c), 15000)
     let until = At(c, deadline)
     let (take accepting, addr) = result.unwrap(host.listen(n, std.net.localhost(0), 64))
@@ -1230,13 +1282,14 @@ fn pool_retires_surplus_cancelled_and_old_leases(
     let first = front_pool.Key(epoch: 1, slot: 0)
     let second = front_pool.Key(epoch: 1, slot: 1)
     let next = front_pool.Key(epoch: 2, slot: 0)
+    let lease_deadline = 100000000000u64
     let failed: List[std.http.RequestEnd] = [PeerLost, TimedOut, Draining, AuthExpired, Transferred]
     for end in failed {
         let (take conn, take live) = idle_pair(n, c, mut listener, addr, deadline)
         let mut peer = take live
-        result.unwrap(channel.try_send(front_pool.recycle(s, first, deadline), take conn))
+        result.unwrap(channel.try_send(front_pool.recycle(s, first, lease_deadline), take conn))
         front_pool.complete(s, end)
-        assert(option.is_none(front_pool.checkout(s, first, deadline)))
+        assert(option.is_none(front_pool.checkout(s, first, lease_deadline)))
         closed(mut peer.input, until)
     }
     for completed in [false, true] {
@@ -1247,7 +1300,7 @@ fn pool_retires_surplus_cancelled_and_old_leases(
             200,
             take conn,
             500,
-            front_pool.recycle(s, first, deadline),
+            front_pool.recycle(s, first, lease_deadline),
         ))
         result.unwrap(std.http.limit_relay(mut response, deadline))
         drop(take response)
@@ -1259,56 +1312,57 @@ fn pool_retires_surplus_cancelled_and_old_leases(
                 PeerLost
             },
         )
-        assert(option.is_none(front_pool.checkout(s, first, deadline)))
+        assert(option.is_none(front_pool.checkout(s, first, lease_deadline)))
         closed(mut peer.input, until)
     }
     for delayed in [false, true] {
         let (take conn, take live) = idle_pair(n, c, mut listener, addr, deadline)
         let mut peer = take live
-        result.unwrap(channel.try_send(front_pool.recycle(s, first, deadline), take conn))
+        result.unwrap(channel.try_send(front_pool.recycle(s, first, lease_deadline), take conn))
         front_pool.complete(s, Completed)
-        assert(option.is_none(front_pool.checkout(s, second, deadline)))
+        assert(option.is_none(front_pool.checkout(s, second, lease_deadline)))
         if delayed {
             send_all(mut peer.output, b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nevil", until)
         } else {
             clock.advance_to(mut timeline, 30000000001)
         }
-        assert(option.is_none(front_pool.checkout(s, first, deadline)))
+        assert(option.is_none(front_pool.checkout(s, first, lease_deadline)))
         closed(mut peer.input, until)
     }
     let mut peers: List[Peer] = list.new()
     for _ in 0u64 .. 33 {
         let (take conn, take peer) = idle_pair(n, c, mut listener, addr, deadline)
-        result.unwrap(channel.try_send(front_pool.recycle(s, first, deadline), take conn))
+        result.unwrap(channel.try_send(front_pool.recycle(s, first, lease_deadline), take conn))
         front_pool.complete(s, Completed)
         list.push(mut peers, take peer)
     }
     closed(mut peers[32].input, until)
     let mut leased: List[front_pool.Upstream] = list.new()
     for _ in 0u64 .. 32 {
-        list.push(mut leased, option.unwrap(front_pool.checkout(s, first, deadline)))
+        list.push(mut leased, option.unwrap(front_pool.checkout(s, first, lease_deadline)))
     }
-    assert(option.is_none(front_pool.checkout(s, first, deadline)))
+    assert(option.is_none(front_pool.checkout(s, first, lease_deadline)))
     while let Some(take conn) = list.pop(mut leased) {
-        result.unwrap(channel.try_send(front_pool.recycle(s, first, deadline), take conn))
+        result.unwrap(channel.try_send(front_pool.recycle(s, first, lease_deadline), take conn))
         front_pool.complete(s, Completed)
     }
     let (take late, take old) = idle_pair(n, c, mut listener, addr, deadline)
     let mut retired = take old
-    result.unwrap(channel.try_send(front_pool.recycle(s, first, deadline), take late))
+    result.unwrap(channel.try_send(front_pool.recycle(s, first, lease_deadline), take late))
     front_pool.publish(owner, 2)
     front_pool.complete(s, Completed)
-    assert(option.is_none(front_pool.checkout(s, first, deadline)))
+    assert(option.is_none(front_pool.checkout(s, first, lease_deadline)))
     closed(mut retired.input, until)
     for i in 0u64 .. 32 {
         closed(mut peers[i].input, until)
     }
     let (take conn, take live) = idle_pair(n, c, mut listener, addr, deadline)
     let mut peer = take live
-    result.unwrap(channel.try_send(front_pool.recycle(s, next, deadline), take conn))
+    result.unwrap(channel.try_send(front_pool.recycle(s, next, lease_deadline), take conn))
     front_pool.complete(s, Completed)
-    assert(option.is_none(front_pool.checkout(s, first, deadline)))
+    assert(option.is_none(front_pool.checkout(s, first, lease_deadline)))
     let _ = std.task.cancel_join(take worker)
     closed(mut peer.input, until)
+    stop_sim(take sim)
     Ok(())
 }

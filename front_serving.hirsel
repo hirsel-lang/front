@@ -379,7 +379,9 @@ fn reply(
     } else {
         match route.cache {
             NoStore => front_proxy.no_store(mut response)?,
-            Constant(value) => std.http.header(mut response, b"Cache-Control", string.as_bytes(value))?,
+            Constant(
+                value,
+            ) => std.http.header(mut response, b"Cache-Control", string.as_bytes(value))?,
             front_v1.Relay | front_v1.AssetValidators => {},
         }
     }

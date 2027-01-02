@@ -440,6 +440,8 @@ fn sitemap(host: String, paths: List[String]) -> Bytes {
                 b'&' => string.push(mut xml, "&amp;"),
                 b'<' => string.push(mut xml, "&lt;"),
                 b'>' => string.push(mut xml, "&gt;"),
+                b'"' => string.push(mut xml, "&quot;"),
+                b'\'' => string.push(mut xml, "&apos;"),
                 _ => string.push_char(mut xml, option.unwrap(char.from_u32(int.widen(byte)))),
             }
         }

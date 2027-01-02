@@ -79,13 +79,7 @@ fn suite(
     Ok(())
 }
 
-fn one(
-    h: Host,
-    peer: String,
-    mode: String,
-    total: u64,
-    mut values: Results,
-) -> Result[(), String] {
+fn one(h: Host, peer: String, mode: String, total: u64, mut values: Results) -> Result[(), String] {
     clean(h.d, "origin.sock")?
     clean(h.d, "reload.sock")?
     clean(h.d, "pingora.sock")?
